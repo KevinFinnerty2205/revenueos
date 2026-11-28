@@ -6,6 +6,7 @@ test("account history opens one CRM-independent conversation workspace and prese
 }) => {
   const requests: string[] = [];
   const completionResponse = Promise.withResolvers<void>();
+  const generationApplyResponse = Promise.withResolvers<void>();
   const applyRequests: { generationId: string; expectedLockVersion: number }[] =
     [];
   let returnStaleSaveConfirmation = true;
@@ -94,7 +95,7 @@ test("account history opens one CRM-independent conversation workspace and prese
           featureFlags: {
             aiCompanion: true,
             aiDebrief: false,
-            recordingCapture: false,
+            recordingCapture: true,
             visualEvidence: false,
             liveInteractionIntelligence: false,
           },
@@ -221,6 +222,7 @@ test("account history opens one CRM-independent conversation workspace and prese
         return;
       }
       expect(body.generationId).toBe(workspace.generationId);
+      await generationApplyResponse.promise;
       workspace = {
         ...workspace,
         lockVersion: workspace.lockVersion + 1,
@@ -249,6 +251,10 @@ test("account history opens one CRM-independent conversation workspace and prese
       return;
     }
     if (path.endsWith("/companion/markers")) {
+      await route.fulfill({ json: [] });
+      return;
+    }
+    if (path.endsWith("/recordings")) {
       await route.fulfill({ json: [] });
       return;
     }
@@ -425,10 +431,42 @@ test("account history opens one CRM-independent conversation workspace and prese
   );
   await expect(applyVersion).toBeEnabled();
   expect(applyRequests).toHaveLength(1);
-  await applyVersion.click();
+  const roughNotes = page.getByLabel("Your rough notes (original)");
+  const saveRoughNotes = page.getByRole("button", { name: "Save rough notes" });
+  const noteWhileApplying = "Confirm who owns the pilot at the next meeting.";
+  await page.getByText("More capture options", { exact: true }).click();
+  await expect(
+    page.getByRole("heading", { name: "Record interaction" }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Private live notes")).toHaveCount(0);
+  await expect(roughNotes).toHaveCount(1);
+  try {
+    await applyVersion.click();
+    await expect(
+      page.getByRole("button", { name: "Using version…" }),
+    ).toBeVisible();
+    await expect(saveRoughNotes).toBeDisabled();
+    await roughNotes.fill(noteWhileApplying);
+    await expect(roughNotes).toHaveValue(noteWhileApplying);
+    if (process.env.CAPTURE_PRIVATE_REVIEW_ACTIONS_SCREENSHOT === "1") {
+      await page.getByRole("main").screenshot({
+        path: "../../docs/07-sprints/assets/conversation-single-rough-editor.png",
+        animations: "disabled",
+      });
+    }
+  } finally {
+    generationApplyResponse.resolve();
+  }
   await expect(page.getByLabel("Private follow-up draft")).toHaveValue(
     "Could you confirm who will own the rollout?",
   );
+  await expect(roughNotes).toHaveValue(noteWhileApplying);
+  await expect(saveRoughNotes).toBeEnabled();
+  await saveRoughNotes.click();
+  await expect(
+    page.getByText(/Saved privately to your Oryntela workspace/),
+  ).toBeVisible();
+  expect(workspace.liveNotes).toBe(noteWhileApplying);
   expect(applyRequests).toEqual([
     { generationId: "generated-review-version-2", expectedLockVersion: 1 },
     { generationId: "generated-review-version-2", expectedLockVersion: 2 },

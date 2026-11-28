@@ -5,7 +5,11 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { Interaction } from "@revenueos/shared";
+import type {
+  Interaction,
+  RecordingSession,
+  RecordingTranscription,
+} from "@revenueos/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InteractionDetail } from "@/components/interaction-detail";
 import { PostConversationDraftStatus } from "@/components/conversation-notes-review";
@@ -616,6 +620,109 @@ describe("InteractionDetail", () => {
         String(input).endsWith("/api/v1/interactions/interaction-1"),
       ),
     ).toBe(false);
+  });
+
+  it("keeps the recording transcript and a single rough-note editor in completed review", async () => {
+    const recording: RecordingSession = {
+      id: "recording-1",
+      interactionId: interaction.id,
+      captureSessionId: "capture-1",
+      recordingType: "live_audio_recording",
+      recordingSource: null,
+      lifecycleStatus: "completed",
+      consentState: "acknowledged",
+      startedAt: "2026-08-01T00:00:00Z",
+      stoppedAt: "2026-08-01T01:00:00Z",
+      durationSeconds: 3600,
+      expectedMimeType: "audio/webm",
+      finalMimeType: "audio/webm",
+      totalBytes: 512,
+      chunkCount: 1,
+      uploadCompletedAt: "2026-08-01T01:00:00Z",
+      transcriptionStatus: "completed",
+      transcriptionAttempts: 1,
+      failureCode: null,
+      autoIntelligenceStatus: "disabled",
+      sessionExpiresAt: "2026-08-02T00:00:00Z",
+      providerMode: "mock",
+      externalProcessing: false,
+      createdAt: "2026-08-01T00:00:00Z",
+      updatedAt: "2026-08-01T01:01:00Z",
+    };
+    conversationWorkspaceMock.use.mockReturnValue(
+      workspaceController({
+        workspace: generatedWorkspace,
+        values: {
+          liveNotes: generatedWorkspace.liveNotes,
+          enhancedNotes: generatedWorkspace.enhancedNotes,
+          followUpDraft: generatedWorkspace.followUpDraft,
+          followUpReviewed: false,
+        },
+      }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const path = String(input);
+        if (path.endsWith("/recordings")) {
+          return Promise.resolve(jsonResponse([recording]));
+        }
+        if (path.endsWith("/recordings/recording-1/transcription")) {
+          return Promise.resolve(
+            jsonResponse({
+              recordingId: recording.id,
+              status: "completed",
+              transcriptVersionId: "transcript-version-1",
+              transcriptId: "transcript-1",
+              meetingId: interaction.meetingId,
+              version: 1,
+              source: "recorded_audio",
+              language: "en-AU",
+              text: "Verified synthetic meeting transcript.",
+              segments: [],
+              completedAt: "2026-08-01T01:01:00Z",
+              safeMessage: "Transcription is complete.",
+            } satisfies RecordingTranscription),
+          );
+        }
+        return Promise.resolve(
+          jsonResponse({ featureFlags: { recordingCapture: true } }),
+        );
+      }),
+    );
+
+    render(
+      <InteractionDetail
+        interactionId={interaction.id}
+        initialInteraction={{
+          ...interaction,
+          interactionType: "face_to_face_meeting",
+          lifecycleStatus: "completed",
+          actualEndAt: recording.stoppedAt,
+        }}
+        reviewOnly
+      />,
+    );
+    fireEvent.click(screen.getByText("More capture options"));
+
+    expect(
+      await screen.findByRole("heading", { name: "Record interaction" }),
+    ).toBeVisible();
+    expect(
+      await screen.findByText("Verified synthetic meeting transcript."),
+    ).toBeVisible();
+    expect(screen.getByLabelText("Your rough notes (original)")).toHaveValue(
+      generatedWorkspace.liveNotes,
+    );
+    expect(
+      screen.getByRole("button", { name: "Save rough notes" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByLabelText("Private live notes"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Save private notes" }),
+    ).not.toBeInTheDocument();
   });
 
   it("ignores a seed belonging to another interaction", async () => {

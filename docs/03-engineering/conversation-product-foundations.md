@@ -88,6 +88,12 @@ The review panel also offers **Check status** before the first draft appears and
 after earlier generations settle. It can discover later work in place and
 preserves unsaved private edits.
 
+**Review & follow-up** has one rough-note editor. More capture options keeps the
+recording and evidence controls available. Notes remain editable while saving
+or choosing a generated draft, with workspace writes handled one at a time in
+that browser. Edits made while a draft is applied are available to save once the
+action finishes.
+
 Deterministic conversation search may match the authenticated owner's live notes,
 enhanced notes and follow-up draft through a correlated lookup that repeats the
 organisation, interaction and user predicates. Results remain ordinary conversation

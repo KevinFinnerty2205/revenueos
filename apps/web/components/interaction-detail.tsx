@@ -56,19 +56,6 @@ function InteractionDetailSession({
   }, []);
 
   const personalWorkspace = useConversationWorkspace({ interactionId });
-  const liveNotesStatus = personalWorkspace.loading
-    ? "Loading your private notes…"
-    : personalWorkspace.saveState === "saving"
-      ? "Saving private notes…"
-      : personalWorkspace.saveState === "saved"
-        ? "Private notes saved."
-        : personalWorkspace.saveState === "conflict"
-          ? "Another session saved a different version. Your local text is unchanged; review both versions above before saving again."
-          : personalWorkspace.saveState === "failed"
-            ? "Private notes could not be saved. Your local text is still visible."
-            : personalWorkspace.error
-              ? personalWorkspace.error
-              : "Private to you until you deliberately include something in review.";
 
   useEffect(() => {
     if (initialInteraction?.id === interactionId) {
@@ -602,21 +589,7 @@ function InteractionDetailSession({
                   interactionId={interaction.id}
                   interactionType={interaction.interactionType}
                   lifecycleStatus={interaction.lifecycleStatus}
-                  liveNotes={personalWorkspace.values.liveNotes}
-                  onLiveNotesChange={(value) =>
-                    personalWorkspace.setValues((current) => ({
-                      ...current,
-                      liveNotes: value,
-                    }))
-                  }
-                  onSaveLiveNotes={() => void personalWorkspace.save()}
-                  liveNotesSaveDisabled={
-                    personalWorkspace.loading ||
-                    !personalWorkspace.workspace ||
-                    personalWorkspace.saveState === "saving" ||
-                    personalWorkspace.saveState === "conflict"
-                  }
-                  liveNotesStatus={liveNotesStatus}
+                  showLiveNotes={false}
                 />
               </BetaFeatureGate>
             )}
