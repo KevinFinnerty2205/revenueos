@@ -16,6 +16,7 @@ import {
   decodeConversationWorkspaceResponse,
   decodeConversationWorkspaceSaveResponse,
 } from "@/lib/conversation-workspace-response";
+import { usePrivateDraftNavigationGuard } from "@/lib/use-conversation-navigation-guard";
 
 export type WorkspaceSaveState =
   "idle" | "saving" | "saved" | "failed" | "conflict";
@@ -1397,6 +1398,13 @@ export function useConversationWorkspace({
     ? baseline
     : safeValues;
   const visibleDirtyFields = dirtyFields(visibleValues, visibleBaseline);
+  const isDirty = Object.values(visibleDirtyFields).some(Boolean);
+  usePrivateDraftNavigationGuard(
+    identityAvailable &&
+      stateBelongsToCurrentInteraction &&
+      workspace !== null &&
+      isDirty,
+  );
 
   return {
     workspace: stateBelongsToCurrentInteraction ? workspace : null,
@@ -1423,7 +1431,7 @@ export function useConversationWorkspace({
       ? conflictRecovery
       : EMPTY_CONFLICT_RECOVERY,
     dirtyFields: visibleDirtyFields,
-    isDirty: Object.values(visibleDirtyFields).some(Boolean),
+    isDirty,
     save,
     loadLatestConflict,
     useLatestConflict,

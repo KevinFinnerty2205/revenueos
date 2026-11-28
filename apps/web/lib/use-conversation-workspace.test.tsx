@@ -23,6 +23,12 @@ function response(body: object, status = 200): Response {
   });
 }
 
+function warnsBeforeUnload(): boolean {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+}
+
 function deferred<T>() {
   let resolvePromise: ((value: T) => void) | undefined;
   const promise = new Promise<T>((resolve) => {
@@ -106,6 +112,7 @@ describe("useConversationWorkspace", () => {
     expect(result.current.values.enhancedNotes).toBe("");
     expect(result.current.values.followUpDraft).toBe("");
     expect(fetchMock).not.toHaveBeenCalled();
+    expect(warnsBeforeUnload()).toBe(false);
 
     verifiedIdentity.state = {
       status: "available",
@@ -123,6 +130,7 @@ describe("useConversationWorkspace", () => {
     expect(result.current.values.followUpDraft).toBe(
       "First verified follow-up default",
     );
+    expect(warnsBeforeUnload()).toBe(false);
   });
 
   it("never binds pending private defaults to a replacement external session", async () => {
@@ -205,6 +213,13 @@ describe("useConversationWorkspace", () => {
 
     await waitFor(() => expect(result.current.loading).toBe(false));
     expect(result.current.values.liveNotes).toBe(savedWorkspace.liveNotes);
+    act(() =>
+      result.current.setValues((current) => ({
+        ...current,
+        liveNotes: "Unsaved note belonging to the original identity.",
+      })),
+    );
+    expect(warnsBeforeUnload()).toBe(true);
 
     verifiedIdentity.state = {
       status: "loading",
@@ -218,6 +233,7 @@ describe("useConversationWorkspace", () => {
     expect(result.current.workspace).toBeNull();
     expect(result.current.values.liveNotes).toBe("");
     expect(result.current.values.enhancedNotes).toBe("");
+    expect(warnsBeforeUnload()).toBe(false);
 
     verifiedIdentity.state = {
       status: "available",
@@ -233,6 +249,7 @@ describe("useConversationWorkspace", () => {
       replacementWorkspace.liveNotes,
     );
     expect(result.current.values.enhancedNotes).not.toContain("Original user");
+    expect(warnsBeforeUnload()).toBe(false);
   });
 
   it("retries identity verification before loading a private workspace", async () => {
@@ -336,6 +353,51 @@ describe("useConversationWorkspace", () => {
     expect(result.current.workspace?.lockVersion).toBe(4);
     expect(result.current.workspace?.generationState).toBe("ready");
     expect(result.current.error).toMatch(/could not be verified/i);
+  });
+
+  it("warns before leaving with a dirty draft until its save is confirmed", async () => {
+    const draft = "Unsaved private wording.";
+    const pendingSave = deferred<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(response(savedWorkspace))
+      .mockImplementationOnce(() => pendingSave.promise)
+      .mockResolvedValueOnce(
+        response({ ...savedWorkspace, lockVersion: 5, liveNotes: draft }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() =>
+      useConversationWorkspace({ interactionId: "interaction-1" }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(warnsBeforeUnload()).toBe(false);
+
+    act(() =>
+      result.current.setValues((current) => ({
+        ...current,
+        liveNotes: draft,
+      })),
+    );
+    expect(warnsBeforeUnload()).toBe(true);
+
+    let savePromise!: Promise<boolean>;
+    act(() => {
+      savePromise = result.current.save();
+    });
+    expect(result.current.saveState).toBe("saving");
+    expect(warnsBeforeUnload()).toBe(true);
+
+    await act(async () => {
+      pendingSave.resolve(response({ ...savedWorkspace, liveNotes: draft }));
+      expect(await savePromise).toBe(false);
+    });
+    expect(result.current.saveState).toBe("failed");
+    expect(result.current.values.liveNotes).toBe(draft);
+    expect(warnsBeforeUnload()).toBe(true);
+
+    await act(async () => expect(await result.current.save()).toBe(true));
+    expect(result.current.saveState).toBe("saved");
+    expect(warnsBeforeUnload()).toBe(false);
   });
 
   it("returns false and preserves edits when a save returns a foreign organisation", async () => {
@@ -721,6 +783,7 @@ describe("useConversationWorkspace", () => {
     expect(result.current.values.liveNotes).toBe(
       "Local note that must remain until I choose otherwise.",
     );
+    expect(warnsBeforeUnload()).toBe(true);
     act(() => {
       expect(result.current.useLatestConflict()).toBe(true);
     });
@@ -731,6 +794,7 @@ describe("useConversationWorkspace", () => {
     expect(result.current.saveState).toBe("idle");
     expect(result.current.conflictRecovery.state).toBe("idle");
     expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(warnsBeforeUnload()).toBe(false);
   });
 
   it("does not let an unrelated refresh dismiss a conflict with no dirty visible fields", async () => {
