@@ -128,6 +128,9 @@ verified. Owner-tagged browser drafts require an explicit authenticated ownershi
 check before their contents are loaded. The browser-only view also exposes a
 manual `.txt` export for currently visible content before linking, without
 weakening the ownership boundary.
+The browser-only review control binds its first action to the displayed draft
+before checking ownership. A newer edit or a changed source still requires a
+fresh action before writing to the browser.
 Live notes require an explicit save and survive media-capture failures in the
 web interface. They remain separate from generated enhanced notes. Regeneration
 presents an explicit replacement choice and leaves the current private draft
