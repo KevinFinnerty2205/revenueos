@@ -98,8 +98,8 @@ export function ConversationNotesReview({
     controller.loading ||
     controller.saveState === "saving" ||
     controller.generationActionState === "applying" ||
-    conflictActive ||
-    controller.conflictRecovery.state === "saving";
+    controller.generationActionState === "retrying" ||
+    conflictActive;
   const followUpHasContent = controller.values.followUpDraft.trim().length > 0;
   const followUpReviewed =
     followUpHasContent && controller.values.followUpReviewed;
@@ -218,7 +218,7 @@ export function ConversationNotesReview({
           </p>
           <textarea
             id="conversation-rough-notes"
-            className="form-control mt-4 min-h-52 py-3"
+            className="form-control mt-4 block min-h-52 w-full py-3"
             maxLength={20_000}
             disabled={controller.loading}
             value={controller.values.liveNotes}
@@ -257,7 +257,7 @@ export function ConversationNotesReview({
           </p>
           <textarea
             id="conversation-enhanced-notes"
-            className="form-control mt-4 min-h-52 py-3"
+            className="form-control mt-4 block min-h-52 w-full py-3"
             maxLength={100_000}
             disabled={controller.loading}
             value={controller.values.enhancedNotes}
@@ -313,7 +313,7 @@ export function ConversationNotesReview({
         </p>
         <textarea
           id="conversation-follow-up-draft"
-          className="form-control mt-4 min-h-64 py-3"
+          className="form-control mt-4 block min-h-64 w-full py-3"
           maxLength={100_000}
           disabled={controller.loading}
           value={controller.values.followUpDraft}
@@ -441,6 +441,13 @@ export function PostConversationDraftStatus({
   const checkingLabel = refreshRequired
     ? "Loading latest saved draft…"
     : "Checking…";
+  const canRetry =
+    workspace.generationState === "failed" &&
+    workspace.generationRetryAvailable;
+  const canApply =
+    workspace.generationState === "ready" &&
+    workspace.generationUpdateAvailable &&
+    Boolean(workspace.generationId);
 
   return (
     <section
@@ -448,6 +455,7 @@ export function PostConversationDraftStatus({
       aria-labelledby="private-draft-status-title"
       aria-busy={
         checking ||
+        actionPending ||
         workspace.generationState === "pending" ||
         workspace.generationState === "processing"
       }
@@ -478,24 +486,10 @@ export function PostConversationDraftStatus({
         </p>
       ) : null}
       {workspace.generationState === "failed" ? (
-        <>
-          <p className="mt-2 text-sm leading-6 text-red-800" role="alert">
-            The private draft{versionLabel} could not be prepared. Your rough
-            notes and edited drafts were preserved.
-          </p>
-          {workspace.generationRetryAvailable ? (
-            <button
-              type="button"
-              className="secondary-button mt-3"
-              disabled={
-                actionPending || refreshRequired || workspaceActionsDisabled
-              }
-              onClick={onRetry}
-            >
-              {actionState === "retrying" ? "Retrying…" : "Retry private draft"}
-            </button>
-          ) : null}
-        </>
+        <p className="mt-2 text-sm leading-6 text-red-800" role="alert">
+          The private draft{versionLabel} could not be prepared. Your rough
+          notes and edited drafts were preserved.
+        </p>
       ) : null}
       {workspace.generationState === "ready" ? (
         <>
@@ -505,34 +499,18 @@ export function PostConversationDraftStatus({
               : `Your private draft${versionLabel} is ready.`}{" "}
             It is never sent or shared automatically.
           </p>
-          {workspace.generationUpdateAvailable && workspace.generationId ? (
+          {canApply ? (
             <>
               <p className="mt-2 text-xs leading-5 text-slate-600">
                 Choosing this version replaces enhanced notes and the follow-up
                 draft, but keeps your original rough notes.
               </p>
-              {hasUnsavedChanges ? (
+              {hasUnsavedChanges && actionState !== "applying" ? (
                 <p className="mt-2 text-xs font-semibold leading-5 text-amber-800">
                   Save or discard your unsaved changes before choosing this
                   generated version.
                 </p>
               ) : null}
-              <button
-                type="button"
-                className="secondary-button mt-3"
-                disabled={
-                  actionPending ||
-                  hasUnsavedChanges ||
-                  workspaceActionsDisabled ||
-                  refreshRequired ||
-                  checking
-                }
-                onClick={onApply}
-              >
-                {actionState === "applying"
-                  ? "Using version…"
-                  : `Use generated version ${version ?? ""}`}
-              </button>
             </>
           ) : null}
         </>
@@ -542,14 +520,49 @@ export function PostConversationDraftStatus({
           {actionError}
         </p>
       ) : null}
-      <button
-        type="button"
-        className="secondary-button mt-3"
-        disabled={checking || actionPending || workspaceActionsDisabled}
-        onClick={onRefresh}
-      >
-        {checking ? checkingLabel : refreshLabel}
-      </button>
+      <div className="mt-3 flex flex-wrap gap-3">
+        {canRetry ? (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={
+              actionPending ||
+              refreshRequired ||
+              workspaceActionsDisabled ||
+              checking
+            }
+            onClick={onRetry}
+          >
+            {actionState === "retrying" ? "Retrying…" : "Retry private draft"}
+          </button>
+        ) : null}
+        {canApply ? (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={
+              actionPending ||
+              hasUnsavedChanges ||
+              workspaceActionsDisabled ||
+              refreshRequired ||
+              checking
+            }
+            onClick={onApply}
+          >
+            {actionState === "applying"
+              ? "Using version…"
+              : `Use generated version ${version ?? ""}`}
+          </button>
+        ) : null}
+        <button
+          type="button"
+          className="secondary-button"
+          disabled={checking || actionPending || workspaceActionsDisabled}
+          onClick={onRefresh}
+        >
+          {checking ? checkingLabel : refreshLabel}
+        </button>
+      </div>
     </section>
   );
 }

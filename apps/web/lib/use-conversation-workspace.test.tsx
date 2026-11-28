@@ -1495,6 +1495,196 @@ describe("useConversationWorkspace", () => {
     expect(result.current.dirtyFields.followUpReviewed).toBe(true);
   });
 
+  it.each(["applyGeneratedVersion", "retryGeneration"] as const)(
+    "serialises %s and saving in both directions while keeping new edits",
+    async (command) => {
+      const applies = command === "applyGeneratedVersion";
+      const initial = {
+        ...savedWorkspace,
+        generationState: applies ? "ready" : "failed",
+        generationUpdateAvailable: applies,
+        generationRetryAvailable: !applies,
+      };
+      const firstSaved = {
+        ...initial,
+        lockVersion: 5,
+        liveNotes: "First local edit",
+      };
+      const afterGeneration = {
+        ...firstSaved,
+        lockVersion: applies ? 6 : 5,
+        enhancedNotes: applies
+          ? "New generated notes"
+          : firstSaved.enhancedNotes,
+        generationState: applies ? "ready" : "pending",
+        generationUpdateAvailable: false,
+        generationRetryAvailable: false,
+      };
+      const newerNote = "Newer edit typed while generation is pending";
+      const pendingSave = deferred<Response>();
+      const pendingGeneration = deferred<Response>();
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(response(initial))
+        .mockImplementationOnce(() => pendingSave.promise)
+        .mockImplementationOnce(() => pendingGeneration.promise)
+        .mockResolvedValueOnce(
+          response({
+            ...afterGeneration,
+            lockVersion: afterGeneration.lockVersion + 1,
+            liveNotes: newerNote,
+          }),
+        );
+      vi.stubGlobal("fetch", fetchMock);
+      const { result } = renderHook(() =>
+        useConversationWorkspace({ interactionId: "interaction-1" }),
+      );
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      act(() =>
+        result.current.setValues((current) => ({
+          ...current,
+          liveNotes: firstSaved.liveNotes,
+        })),
+      );
+
+      let saving!: Promise<boolean>;
+      let blockedGeneration!: Promise<boolean>;
+      act(() => {
+        saving = result.current.save();
+        blockedGeneration = result.current[command]();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await expect(blockedGeneration).resolves.toBe(false);
+      await act(async () => {
+        pendingSave.resolve(response(firstSaved));
+        expect(await saving).toBe(true);
+      });
+
+      let generation!: Promise<boolean>;
+      act(() => {
+        generation = result.current[command]();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      act(() =>
+        result.current.setValues((current) => ({
+          ...current,
+          liveNotes: newerNote,
+        })),
+      );
+      let blockedSave!: Promise<boolean>;
+      act(() => {
+        blockedSave = result.current.save();
+      });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await expect(blockedSave).resolves.toBe(false);
+      await act(async () => {
+        pendingGeneration.resolve(response(afterGeneration));
+        expect(await generation).toBe(true);
+      });
+      expect(result.current.values.liveNotes).toBe(newerNote);
+      expect(result.current.dirtyFields.liveNotes).toBe(true);
+
+      await act(async () => expect(await result.current.save()).toBe(true));
+      expect(
+        JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body)),
+      ).toMatchObject({
+        expectedLockVersion: afterGeneration.lockVersion,
+        liveNotes: newerNote,
+        enhancedNotes: afterGeneration.enhancedNotes,
+      });
+      expect(result.current.dirtyFields.liveNotes).toBe(false);
+    },
+  );
+
+  it("serialises reviewed conflict saving and draft retry in both directions", async () => {
+    const initial = {
+      ...savedWorkspace,
+      generationState: "failed",
+      generationRetryAvailable: true,
+    };
+    const latest = {
+      ...initial,
+      lockVersion: 5,
+      liveNotes: "Remote rough notes in the comparison",
+    };
+    const localNote = "Reviewed local note";
+    const newerNote = "An edit made while saving the reviewed note";
+    const pendingRetry = deferred<Response>();
+    const pendingReviewedSave = deferred<Response>();
+    const confirmed = { ...latest, lockVersion: 6, liveNotes: localNote };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(response(initial))
+      .mockResolvedValueOnce(
+        response({ code: "conversation_workspace_conflict" }, 409),
+      )
+      .mockResolvedValueOnce(response(latest))
+      .mockImplementationOnce(() => pendingRetry.promise)
+      .mockImplementationOnce(() => pendingReviewedSave.promise)
+      .mockResolvedValueOnce(
+        response({ ...confirmed, lockVersion: 7, liveNotes: newerNote }),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    const { result } = renderHook(() =>
+      useConversationWorkspace({ interactionId: "interaction-1" }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    act(() =>
+      result.current.setValues((current) => ({
+        ...current,
+        liveNotes: localNote,
+      })),
+    );
+    await act(async () => expect(await result.current.save()).toBe(false));
+    expect(result.current.conflictRecovery.state).toBe("ready");
+
+    let retry!: Promise<boolean>;
+    let blockedReview!: Promise<boolean>;
+    act(() => {
+      retry = result.current.retryGeneration();
+      blockedReview = result.current.saveReviewedConflict();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    await expect(blockedReview).resolves.toBe(false);
+    expect(result.current.conflictRecovery.latestValues?.liveNotes).toBe(
+      latest.liveNotes,
+    );
+    await act(async () => {
+      pendingRetry.resolve(
+        response({ code: "conversation_draft_generation_not_retryable" }, 409),
+      );
+      expect(await retry).toBe(false);
+    });
+
+    let reviewedSave!: Promise<boolean>;
+    let blockedRetry!: Promise<boolean>;
+    act(() => {
+      reviewedSave = result.current.saveReviewedConflict();
+      blockedRetry = result.current.retryGeneration();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    await expect(blockedRetry).resolves.toBe(false);
+    act(() =>
+      result.current.setValues((current) => ({
+        ...current,
+        liveNotes: newerNote,
+      })),
+    );
+    await act(async () => {
+      pendingReviewedSave.resolve(response(confirmed));
+      expect(await reviewedSave).toBe(true);
+    });
+    expect(result.current.values.liveNotes).toBe(newerNote);
+    expect(result.current.dirtyFields.liveNotes).toBe(true);
+    await act(async () => expect(await result.current.save()).toBe(true));
+    expect(
+      JSON.parse(String(fetchMock.mock.calls[5]?.[1]?.body)),
+    ).toMatchObject({
+      expectedLockVersion: confirmed.lockVersion,
+      liveNotes: newerNote,
+    });
+  });
+
   it("keeps unsaved edits through regenerated defaults and persists an intentional clear", async () => {
     const clearedWorkspace = {
       ...savedWorkspace,

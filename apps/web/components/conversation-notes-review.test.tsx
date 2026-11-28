@@ -286,7 +286,20 @@ describe("ConversationNotesReview", () => {
     fireEvent.click(apply);
     expect(screen.getByRole("button", { name: "Check status" })).toBeDisabled();
     const enhanced = screen.getByLabelText("Enhanced conversation notes");
+    expect(enhanced).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Save enhanced notes" }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole("button", { name: "Mark reviewed" }),
+    ).toBeDisabled();
     fireEvent.change(enhanced, { target: { value: localEdit } });
+    expect(
+      screen.getByRole("button", { name: "Using version…" }),
+    ).toBeDisabled();
+    expect(
+      screen.queryByText(/Save or discard your unsaved changes/i),
+    ).not.toBeInTheDocument();
     await act(async () => {
       pendingApply.resolve(
         response({ code: "conversation_workspace_conflict" }, 409),
@@ -316,6 +329,105 @@ describe("ConversationNotesReview", () => {
     expect(enhanced).toHaveValue(localEdit);
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
+
+  it("keeps private text editable and pauses save actions while retrying a draft", async () => {
+    const failedDraft = {
+      ...readyWorkspace,
+      generationState: "failed" as const,
+      generationRetryAvailable: true,
+      generationCompletedAt: null,
+    };
+    const pendingRetry = deferred<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValueOnce(response(failedDraft))
+        .mockImplementationOnce(() => pendingRetry.promise),
+    );
+    render(<ReviewHarness />);
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry private draft" }),
+    );
+    expect(screen.getByRole("button", { name: "Retrying…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Check status" })).toBeDisabled();
+    for (const name of [
+      "Save rough notes",
+      "Save enhanced notes",
+      "Save follow-up draft",
+      "Mark reviewed",
+    ]) {
+      expect(screen.getByRole("button", { name })).toBeDisabled();
+    }
+    const rough = screen.getByLabelText("Your rough notes (original)");
+    const edit = "A note I am still working on during the retry.";
+    expect(rough).toBeEnabled();
+    fireEvent.change(rough, { target: { value: edit } });
+    await act(async () => {
+      pendingRetry.resolve(
+        response({
+          ...failedDraft,
+          generationState: "pending",
+          generationRetryAvailable: false,
+        }),
+      );
+    });
+
+    expect(rough).toHaveValue(edit);
+    expect(
+      screen.getByRole("button", { name: "Save rough notes" }),
+    ).toBeEnabled();
+  });
+
+  it.each(["ready", "failed"] as const)(
+    "pauses %s draft actions while saving without pausing private edits",
+    async (generationState) => {
+      const workspace = {
+        ...readyWorkspace,
+        generationState,
+        generationRetryAvailable: generationState === "failed",
+        generationUpdateAvailable: generationState === "ready",
+      };
+      const pendingSave = deferred<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValueOnce(response(workspace))
+          .mockImplementationOnce(() => pendingSave.promise),
+      );
+      render(<ReviewHarness />);
+
+      const draftAction = await screen.findByRole("button", {
+        name:
+          generationState === "ready"
+            ? "Use generated version 1"
+            : "Retry private draft",
+      });
+      expect(draftAction).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "Save rough notes" }));
+      expect(draftAction).toBeDisabled();
+      expect(
+        screen.getByRole("button", { name: "Check status" }),
+      ).toBeDisabled();
+
+      const rough = screen.getByLabelText("Your rough notes (original)");
+      const edit = "A newer addition entered while saving.";
+      expect(rough).toBeEnabled();
+      fireEvent.change(rough, { target: { value: edit } });
+      await act(async () => {
+        pendingSave.resolve(
+          response({ ...workspace, lockVersion: workspace.lockVersion + 1 }),
+        );
+      });
+
+      expect(rough).toHaveValue(edit);
+      expect(
+        screen.getByRole("button", { name: "Check status" }),
+      ).toBeEnabled();
+    },
+  );
 
   it("preserves a reviewed follow-up when saving unchanged text", async () => {
     const reviewedWorkspace = {

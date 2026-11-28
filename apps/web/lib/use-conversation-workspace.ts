@@ -228,10 +228,6 @@ interface WorkspaceSession {
   epoch: symbol;
 }
 
-interface WorkspaceOperationToken extends WorkspaceSession {
-  token: number;
-}
-
 interface WorkspaceReadRequest extends WorkspaceSession {
   sequence: number;
   controller: AbortController;
@@ -404,9 +400,7 @@ export function useConversationWorkspace({
   const activeConflictRead = useRef<WorkspaceReadRequest | null>(null);
   const readSequence = useRef(0);
   const conflictReadSequence = useRef(0);
-  const operationSequence = useRef(0);
-  const activeSaveToken = useRef<WorkspaceOperationToken | null>(null);
-  const activeGenerationToken = useRef<WorkspaceOperationToken | null>(null);
+  const activeMutation = useRef<WorkspaceSession | null>(null);
   const loadedSession = useRef<WorkspaceSession | null>(null);
   const appliedRefreshKey = useRef(refreshKey);
   const committedState = useRef<CommittedWorkspaceState>({
@@ -476,18 +470,27 @@ export function useConversationWorkspace({
     [ownerIsCurrent, renderSession],
   );
 
-  const nextOperationToken = useCallback(
-    (target: WorkspaceSession): WorkspaceOperationToken => ({
-      ...target,
-      token: ++operationSequence.current,
-    }),
-    [],
-  );
+  const beginMutation = useCallback((target: WorkspaceSession) => {
+    const previous = activeMutation.current;
+    if (previous !== null && sameWorkspaceSession(previous, target)) {
+      return null;
+    }
+    const mutation = { ...target };
+    activeMutation.current = mutation;
+    return mutation;
+  }, []);
 
-  const operationIsCurrent = useCallback(
-    (token: WorkspaceOperationToken) => sessionIsCurrent(token),
+  const mutationIsCurrent = useCallback(
+    (mutation: WorkspaceSession) =>
+      activeMutation.current === mutation && sessionIsCurrent(mutation),
     [sessionIsCurrent],
   );
+
+  const finishMutation = useCallback((mutation: WorkspaceSession) => {
+    if (activeMutation.current === mutation) {
+      activeMutation.current = null;
+    }
+  }, []);
 
   const beginRead = useCallback((target: WorkspaceSession) => {
     activeRead.current?.controller.abort();
@@ -623,12 +626,10 @@ export function useConversationWorkspace({
       ) {
         return loadForSession(target);
       }
-      const saveAtStart = activeSaveToken.current;
-      const generationAtStart = activeGenerationToken.current;
+      const mutationAtStart = activeMutation.current;
       const overlapsMutation =
-        (saveAtStart !== null && sameWorkspaceSession(saveAtStart, target)) ||
-        (generationAtStart !== null &&
-          sameWorkspaceSession(generationAtStart, target));
+        mutationAtStart !== null &&
+        sameWorkspaceSession(mutationAtStart, target);
       const requestStartRevision = valuesRevision.current;
       setLoading(true);
       setError(null);
@@ -943,8 +944,6 @@ export function useConversationWorkspace({
         snapshot.owner === null ||
         !sameWorkspaceSession(snapshot.owner, target) ||
         snapshot.workspace === null ||
-        (activeSaveToken.current !== null &&
-          sameWorkspaceSession(activeSaveToken.current, target)) ||
         snapshot.saveState === "saving" ||
         snapshot.saveState === "conflict" ||
         snapshot.conflictRecovery.state !== "idle"
@@ -966,8 +965,8 @@ export function useConversationWorkspace({
         fields: submittedFields(merged, snapshot.baseline, next),
         importFromBrowser: submitted.importFromBrowser,
       };
-      const token = nextOperationToken(target);
-      activeSaveToken.current = token;
+      const mutation = beginMutation(target);
+      if (mutation === null) return false;
       invalidateActiveRead(target);
       setSaveState("saving");
       setError(null);
@@ -976,11 +975,7 @@ export function useConversationWorkspace({
           method: "PUT",
           body: JSON.stringify(submitted),
         });
-        if (
-          activeSaveToken.current !== token ||
-          !operationIsCurrent(token) ||
-          !ownerIsCurrent(target)
-        ) {
+        if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
           return false;
         }
         const response = decodeConversationWorkspaceSaveResponse(
@@ -1002,11 +997,7 @@ export function useConversationWorkspace({
         setConflictRecovery(EMPTY_CONFLICT_RECOVERY);
         return true;
       } catch (reason: unknown) {
-        if (
-          activeSaveToken.current !== token ||
-          !operationIsCurrent(token) ||
-          !ownerIsCurrent(target)
-        ) {
+        if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
           return false;
         }
         const conflict =
@@ -1023,16 +1014,15 @@ export function useConversationWorkspace({
         }
         return false;
       } finally {
-        if (activeSaveToken.current === token) {
-          activeSaveToken.current = null;
-        }
+        finishMutation(mutation);
       }
     },
     [
+      beginMutation,
       fetchLatestConflict,
+      finishMutation,
       invalidateActiveRead,
-      nextOperationToken,
-      operationIsCurrent,
+      mutationIsCurrent,
       ownerIsCurrent,
       renderSession,
       verifiedSessionIsCurrent,
@@ -1081,8 +1071,6 @@ export function useConversationWorkspace({
         !ownerIsCurrent(target) ||
         snapshot.owner === null ||
         !sameWorkspaceSession(snapshot.owner, target) ||
-        (activeSaveToken.current !== null &&
-          sameWorkspaceSession(activeSaveToken.current, target)) ||
         snapshot.saveState !== "conflict" ||
         recovery.state !== "ready" ||
         recovery.error !== null ||
@@ -1116,8 +1104,8 @@ export function useConversationWorkspace({
         fields: submittedFields(resolved, latestValues, reviewedValues),
         importFromBrowser: submitted.importFromBrowser,
       };
-      const token = nextOperationToken(target);
-      activeSaveToken.current = token;
+      const mutation = beginMutation(target);
+      if (mutation === null) return false;
       invalidateActiveRead(target);
       setSaveState("saving");
       setError(null);
@@ -1137,11 +1125,7 @@ export function useConversationWorkspace({
           method: "PUT",
           body: JSON.stringify(submitted),
         });
-        if (
-          activeSaveToken.current !== token ||
-          !operationIsCurrent(token) ||
-          !ownerIsCurrent(target)
-        ) {
+        if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
           return false;
         }
         const response = decodeConversationWorkspaceSaveResponse(
@@ -1173,11 +1157,7 @@ export function useConversationWorkspace({
         setConflictRecovery(EMPTY_CONFLICT_RECOVERY);
         return true;
       } catch (reason: unknown) {
-        if (
-          activeSaveToken.current !== token ||
-          !operationIsCurrent(token) ||
-          !ownerIsCurrent(target)
-        ) {
+        if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
           return false;
         }
         const conflict =
@@ -1203,16 +1183,15 @@ export function useConversationWorkspace({
         }
         return false;
       } finally {
-        if (activeSaveToken.current === token) {
-          activeSaveToken.current = null;
-        }
+        finishMutation(mutation);
       }
     },
     [
+      beginMutation,
       fetchLatestConflict,
+      finishMutation,
       invalidateActiveRead,
-      nextOperationToken,
-      operationIsCurrent,
+      mutationIsCurrent,
       ownerIsCurrent,
       renderSession,
       verifiedSessionIsCurrent,
@@ -1228,13 +1207,11 @@ export function useConversationWorkspace({
       snapshot.owner === null ||
       !sameWorkspaceSession(snapshot.owner, target) ||
       snapshot.workspace === null ||
-      !snapshot.workspace.generationRetryAvailable ||
-      (activeGenerationToken.current !== null &&
-        sameWorkspaceSession(activeGenerationToken.current, target))
+      !snapshot.workspace.generationRetryAvailable
     )
       return false;
-    const token = nextOperationToken(target);
-    activeGenerationToken.current = token;
+    const mutation = beginMutation(target);
+    if (mutation === null) return false;
     invalidateActiveRead(target);
     setGenerationActionState("retrying");
     setGenerationError(null);
@@ -1243,11 +1220,7 @@ export function useConversationWorkspace({
         `${workspacePath(target)}/generation/retry`,
         { method: "POST" },
       );
-      if (
-        activeGenerationToken.current !== token ||
-        !operationIsCurrent(token) ||
-        !ownerIsCurrent(target)
-      ) {
+      if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
         return false;
       }
       const response = decodeConversationWorkspaceResponse(payload, target);
@@ -1264,11 +1237,7 @@ export function useConversationWorkspace({
       setGenerationActionState("idle");
       return true;
     } catch (reason: unknown) {
-      if (
-        activeGenerationToken.current !== token ||
-        !operationIsCurrent(token) ||
-        !ownerIsCurrent(target)
-      ) {
+      if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
         return false;
       }
       setGenerationActionState("failed");
@@ -1279,14 +1248,13 @@ export function useConversationWorkspace({
       );
       return false;
     } finally {
-      if (activeGenerationToken.current === token) {
-        activeGenerationToken.current = null;
-      }
+      finishMutation(mutation);
     }
   }, [
+    beginMutation,
+    finishMutation,
     invalidateActiveRead,
-    nextOperationToken,
-    operationIsCurrent,
+    mutationIsCurrent,
     ownerIsCurrent,
     renderSession,
     verifiedSessionIsCurrent,
@@ -1306,16 +1274,12 @@ export function useConversationWorkspace({
       !workspaceAtStart.generationUpdateAvailable ||
       snapshot.generationActionState === "refresh_required" ||
       snapshot.saveState === "conflict" ||
-      snapshot.conflictRecovery.state !== "idle" ||
-      (activeSaveToken.current !== null &&
-        sameWorkspaceSession(activeSaveToken.current, target)) ||
-      (activeGenerationToken.current !== null &&
-        sameWorkspaceSession(activeGenerationToken.current, target))
+      snapshot.conflictRecovery.state !== "idle"
     ) {
       return false;
     }
-    const token = nextOperationToken(target);
-    activeGenerationToken.current = token;
+    const mutation = beginMutation(target);
+    if (mutation === null) return false;
     invalidateActiveRead(target);
     setGenerationActionState("applying");
     setGenerationError(null);
@@ -1331,11 +1295,7 @@ export function useConversationWorkspace({
           }),
         },
       );
-      if (
-        activeGenerationToken.current !== token ||
-        !operationIsCurrent(token) ||
-        !ownerIsCurrent(target)
-      ) {
+      if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
         return false;
       }
       const response = decodeConversationWorkspaceResponse(payload, target);
@@ -1384,11 +1344,7 @@ export function useConversationWorkspace({
       setGenerationActionState("idle");
       return true;
     } catch (reason: unknown) {
-      if (
-        activeGenerationToken.current !== token ||
-        !operationIsCurrent(token) ||
-        !ownerIsCurrent(target)
-      ) {
+      if (!mutationIsCurrent(mutation) || !ownerIsCurrent(target)) {
         return false;
       }
       const code = reason instanceof ApiClientError ? reason.code : null;
@@ -1412,14 +1368,13 @@ export function useConversationWorkspace({
       }
       return false;
     } finally {
-      if (activeGenerationToken.current === token) {
-        activeGenerationToken.current = null;
-      }
+      finishMutation(mutation);
     }
   }, [
+    beginMutation,
+    finishMutation,
     invalidateActiveRead,
-    nextOperationToken,
-    operationIsCurrent,
+    mutationIsCurrent,
     ownerIsCurrent,
     renderSession,
     verifiedSessionIsCurrent,
