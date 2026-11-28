@@ -94,6 +94,12 @@ or choosing a generated draft, with workspace writes handled one at a time in
 that browser. Edits made while a draft is applied are available to save once the
 action finishes.
 
+Unsaved private edits prompt for confirmation before following an ordinary
+same-tab workspace link. The browser also warns before a reload or page exit.
+Staying keeps the editor and its private text in place. When recording safety
+already blocks departure, its instruction takes priority. The editor does not
+store drafts in the browser or save because the user navigates.
+
 Deterministic conversation search may match the authenticated owner's live notes,
 enhanced notes and follow-up draft through a correlated lookup that repeats the
 organisation, interaction and user predicates. Results remain ordinary conversation

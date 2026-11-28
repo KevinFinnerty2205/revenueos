@@ -320,6 +320,27 @@ test("account history opens one CRM-independent conversation workspace and prese
 
   const notes = page.getByLabel("Private live notes");
   await notes.fill("Ask about the rollout timeline.");
+  const dirtyCaptureUrl = page.url();
+  const leavePrompt = page.waitForEvent("dialog");
+  const leaveAttempt = page
+    .getByRole("link", { name: "Back to conversations", exact: true })
+    .click();
+  const confirmLeave = await leavePrompt;
+  try {
+    expect(confirmLeave.type()).toBe("confirm");
+    expect(confirmLeave.message()).toMatch(/unsaved private/i);
+  } finally {
+    await confirmLeave.dismiss();
+  }
+  await leaveAttempt;
+  await expect(page).toHaveURL(dirtyCaptureUrl);
+  await expect(notes).toHaveValue("Ask about the rollout timeline.");
+  if (process.env.CAPTURE_PRIVATE_DRAFT_NAVIGATION_SCREENSHOT === "1") {
+    await page.getByRole("main").screenshot({
+      path: "../../docs/07-sprints/assets/conversation-private-draft-retained.png",
+      animations: "disabled",
+    });
+  }
   if (process.env.CAPTURE_CONVERSATION_WORKSPACE_SCREENSHOTS === "1") {
     await page.screenshot({
       path: "../../docs/07-sprints/assets/conversation-first-capture.png",
@@ -536,6 +557,25 @@ test("account history opens one CRM-independent conversation workspace and prese
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
+
+  await page
+    .getByLabel("Private follow-up draft")
+    .fill("Local edit before leaving.");
+  const reviewLeavePrompt = page.waitForEvent("dialog");
+  const reviewLeaveAttempt = page
+    .getByRole("link", { name: "Back to conversations", exact: true })
+    .click();
+  const confirmReviewLeave = await reviewLeavePrompt;
+  try {
+    expect(confirmReviewLeave.type()).toBe("confirm");
+  } finally {
+    await confirmReviewLeave.accept();
+  }
+  await reviewLeaveAttempt;
+  await expect(page).toHaveURL(/\/conversations\/accounts\/northstar-proof$/u);
+  expect(workspace.followUpDraft).toBe(
+    "Private CRM-free follow-up ready for review.",
+  );
 });
 
 test("account history survives unavailable contact enrichment", async ({

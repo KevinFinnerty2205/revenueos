@@ -48,7 +48,7 @@ import {
   validateRecordingSession,
   validateRecordingTranscription,
 } from "@/lib/recording-session-identity";
-import { useRecordingNavigationGuard } from "@/lib/use-recording-navigation-guard";
+import { useRecordingNavigationGuard } from "@/lib/use-conversation-navigation-guard";
 
 const MIME_PREFERENCES = [
   "audio/webm;codecs=opus",
