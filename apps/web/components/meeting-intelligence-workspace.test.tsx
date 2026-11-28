@@ -1527,6 +1527,75 @@ describe("MeetingIntelligenceWorkspace", () => {
     ).toBeDisabled();
   });
 
+  it.each(["before", "after"])(
+    "keeps the first browser-draft review when the recovery check finishes %s ownership verification",
+    async (recoveryOrder) => {
+      const ownerResponse = deferred<Response>();
+      const draftKey = "revenueos:follow-up-draft:meeting-1";
+      const pendingMicrotasks: VoidFunction[] = [];
+      const enqueueMicrotask = window.queueMicrotask.bind(window);
+      const queueMicrotask = vi
+        .spyOn(window, "queueMicrotask")
+        .mockImplementation(function (this: unknown, callback) {
+          if (this === window) {
+            pendingMicrotasks.push(callback);
+          } else {
+            enqueueMicrotask(callback);
+          }
+        });
+      const fetchMock = vi.fn((input: RequestInfo | URL) =>
+        String(input).endsWith("/api/v1/me")
+          ? ownerResponse.promise
+          : Promise.resolve(jsonResponse(completedWorkspace())),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const wording = "First edit, ready to review.";
+      try {
+        render(<MeetingIntelligenceWorkspace meetingId="meeting-1" />);
+
+        const draft = await screen.findByLabelText("Editable follow-up draft");
+        fireEvent.change(draft, { target: { value: wording } });
+        fireEvent.click(screen.getByRole("button", { name: "Mark reviewed" }));
+        expect(fetchMock).toHaveBeenCalledWith(
+          expect.stringMatching(/\/api\/v1\/me$/),
+          expect.anything(),
+        );
+        expect(pendingMicrotasks.length).toBeGreaterThan(0);
+      } finally {
+        queueMicrotask.mockRestore();
+      }
+
+      function finishRecoveryCheck() {
+        act(() => {
+          pendingMicrotasks.forEach((callback) => callback());
+        });
+        expect(screen.getByLabelText("Editable follow-up draft")).toHaveValue(
+          wording,
+        );
+      }
+
+      if (recoveryOrder === "before") finishRecoveryCheck();
+
+      await act(async () => {
+        ownerResponse.resolve(jsonResponse(authenticatedUserResponse()));
+        await ownerResponse.promise;
+      });
+      await waitFor(() =>
+        expect(
+          JSON.parse(String(window.localStorage.getItem(draftKey))),
+        ).toEqual({ draft: wording, approved: true, ownerUserId: "user-1" }),
+      );
+
+      if (recoveryOrder === "after") finishRecoveryCheck();
+
+      expect(screen.getByText(/Review status: Reviewed/)).toBeVisible();
+      expect(
+        screen.queryByRole("button", { name: "Verify and load browser draft" }),
+      ).not.toBeInTheDocument();
+    },
+  );
+
   it("does not review edits made while browser-draft ownership is being verified", async () => {
     const ownerResponse = deferred<Response>();
     const draftKey = "revenueos:follow-up-draft:meeting-1";

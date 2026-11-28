@@ -20,7 +20,13 @@ import type {
   RisksBlockersContent,
   StakeholderIntelligenceContent,
 } from "@revenueos/shared";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ConversationWorkspaceConflictRecovery } from "@/components/conversation-workspace-conflict-recovery";
 import { apiRequest } from "@/lib/api";
 import { humanise } from "@/lib/business-entities";
@@ -1368,6 +1374,7 @@ function LegacyFollowUpEmailView({
   onRegenerate: () => void;
 }) {
   const generatedDraft = content ? renderFollowUpEmail(content) : "";
+  const [draftSource, setDraftSource] = useState(generatedDraft);
   const [draft, setDraft] = useState(generatedDraft);
   const [saved, setSaved] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -1380,29 +1387,34 @@ function LegacyFollowUpEmailView({
   const draftRevision = useRef(0);
   const draftKey = `revenueos:follow-up-draft:${meetingId}`;
 
+  if (draftSource !== generatedDraft) {
+    setDraftSource(generatedDraft);
+    setDraft(generatedDraft);
+    setApproved(false);
+    setSaved(false);
+    setDirty(false);
+  }
+
+  // An action waiting for ownership must still belong to the committed source.
+  useLayoutEffect(
+    () => () => {
+      draftRevision.current += 1;
+    },
+    [draftKey, generatedDraft],
+  );
+
   useEffect(() => {
     let active = true;
     window.queueMicrotask(() => {
       if (!active) return;
-      draftRevision.current += 1;
       setLegacyRecoveryAvailable(
         window.localStorage.getItem(draftKey) !== null,
       );
-      setDraft(generatedDraft);
-      setApproved(false);
-      setSaved(false);
-      setDirty(false);
     });
     return () => {
       active = false;
     };
   }, [draftKey, generatedDraft]);
-
-  useEffect(() => {
-    if (!saved && !dirty) {
-      window.queueMicrotask(() => setDraft(generatedDraft));
-    }
-  }, [dirty, generatedDraft, saved]);
 
   if (!content) return <MissingContent />;
 
@@ -1504,7 +1516,7 @@ function LegacyFollowUpEmailView({
         {humanise(content.tone)} tone · {formatConfidence(content.confidence)}{" "}
         confidence
       </p>
-      {legacyRecoveryAvailable ? (
+      {legacyRecoveryAvailable && !saved ? (
         <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
           <p>
             A browser draft exists. Its contents stay hidden until Oryntela
