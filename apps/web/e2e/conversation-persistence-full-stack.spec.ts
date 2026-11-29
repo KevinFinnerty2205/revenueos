@@ -2,7 +2,9 @@ import {
   expect,
   test,
   type APIRequestContext,
+  type Browser,
   type BrowserContext,
+  type Page,
 } from "@playwright/test";
 import type {
   ConversationWorkspaceResponse,
@@ -416,11 +418,45 @@ test("private-note search finds only conversation metadata through the real API 
   }
 });
 
-test("an online conversation recording becomes a private and reviewable follow-up", async ({
-  browser,
-  page,
-  request,
-}) => {
+const recordingReviewCases = [
+  {
+    name: "online",
+    interactionType: "online_meeting",
+    meetingType: "remote",
+    start: "Start meeting",
+    capture: "Capture meeting audio",
+    record: "Start microphone capture",
+    end: "End meeting",
+  },
+  {
+    name: "in-person",
+    interactionType: "face_to_face_meeting",
+    meetingType: "in_person",
+    start: "Start interaction",
+    capture: "Record interaction",
+    record: "Start recording",
+    end: "End interaction",
+  },
+] as const;
+
+for (const scenario of recordingReviewCases) {
+  test(`a CRM-free ${scenario.name} recording becomes a private and reviewable follow-up`, async ({
+    browser,
+    page,
+    request,
+  }) => {
+    await verifyRecordingReview({ browser, page, request }, scenario);
+  });
+}
+
+async function verifyRecordingReview(
+  {
+    browser,
+    page,
+    request,
+  }: { browser: Browser; page: Page; request: APIRequestContext },
+  scenario: (typeof recordingReviewCases)[number],
+) {
   test.setTimeout(90_000);
   page.setDefaultTimeout(15_000);
   const noticeUrl = `${apiBaseUrl}/api/v1/beta/data-notice`;
@@ -439,12 +475,14 @@ test("an online conversation recording becomes a private and reviewable follow-u
   let recording: RecordingSession | null = null;
   let independentView: BrowserContext | null = null;
   const originalNote = `Private reminder ${crypto.randomUUID()}.\nKeep this wording.`;
-  const title = `Synthetic online conversation ${crypto.randomUUID()}`;
+  const title = `Synthetic ${scenario.name} conversation ${crypto.randomUUID()}`;
 
   try {
     await page.goto("/conversations/new");
     await page.getByLabel("Title", { exact: true }).fill(title);
-    await page.getByLabel("Conversation type").selectOption("online_meeting");
+    await page
+      .getByLabel("Conversation type")
+      .selectOption(scenario.interactionType);
     const created = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === "/api/v1/interactions" &&
@@ -456,9 +494,11 @@ test("an online conversation recording becomes a private and reviewable follow-u
     conversation = (await createdResponse.json()) as Interaction;
     expect(conversation).toMatchObject({
       title,
-      interactionType: "online_meeting",
+      interactionType: scenario.interactionType,
       companyId: null,
       opportunityId: null,
+      contactId: null,
+      scheduledStartAt: null,
     });
     expect(conversation.meetingId).toBeTruthy();
     const conversationUrl = `/conversations/${conversation.id}`;
@@ -474,9 +514,15 @@ test("an online conversation recording becomes a private and reviewable follow-u
     await expect(
       page.getByText("Private notes saved.", { exact: true }),
     ).toBeVisible();
-    await page.getByRole("button", { name: "Start meeting" }).click();
-    await page.getByRole("button", { name: "Capture meeting audio" }).click();
-    await page.getByRole("radio", { name: /Microphone only/ }).check();
+    await page
+      .getByRole("button", { name: scenario.start, exact: true })
+      .click();
+    await page
+      .getByRole("button", { name: scenario.capture, exact: true })
+      .click();
+    if (scenario.interactionType === "online_meeting") {
+      await page.getByRole("radio", { name: /Microphone only/ }).check();
+    }
     await page
       .getByRole("checkbox", { name: /I confirm participants/ })
       .check();
@@ -486,7 +532,7 @@ test("an online conversation recording becomes a private and reviewable follow-u
         response.request().method() === "POST",
     );
     await page
-      .getByRole("button", { name: "Start microphone capture" })
+      .getByRole("button", { name: scenario.record, exact: true })
       .click();
     const openedResponse = await opened;
     expect(openedResponse.status()).toBe(201);
@@ -536,10 +582,33 @@ test("an online conversation recording becomes a private and reviewable follow-u
     expect(uploaded.totalBytes).toBeGreaterThan(0);
     expect(uploaded.chunkCount).toBeGreaterThan(0);
 
-    await page.getByRole("button", { name: "End meeting" }).click();
+    await page.getByRole("button", { name: scenario.end, exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "Conversation ended" }),
     ).toBeVisible();
+    const ended = await request.get(`${apiBaseUrl}${apiPath}`);
+    expect(ended.ok()).toBeTruthy();
+    expect(await ended.json()).toMatchObject({
+      id: conversation.id,
+      organisationId: conversation.organisationId,
+      meetingId: conversation.meetingId,
+      interactionType: scenario.interactionType,
+      lifecycleStatus: "completed",
+      title,
+      companyId: null,
+      opportunityId: null,
+      contactId: null,
+    });
+    const meeting = await request.get(
+      `${apiBaseUrl}/api/v1/meetings/${conversation.meetingId}`,
+    );
+    expect(meeting.ok()).toBeTruthy();
+    expect(await meeting.json()).toMatchObject({
+      id: conversation.meetingId,
+      interactionId: conversation.id,
+      meetingType: scenario.meetingType,
+      status: "completed",
+    });
     await page.getByRole("button", { name: "Open Review & follow-up" }).click();
     await expect
       .poll(
@@ -634,4 +703,4 @@ test("an online conversation recording becomes a private and reviewable follow-u
       });
     }
   }
-});
+}

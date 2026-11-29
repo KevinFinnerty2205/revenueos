@@ -751,6 +751,90 @@ def test_interaction_mutations_return_the_aggregate_in_the_tenant_transaction(
         assert body["lifecycleStatus"] == status
 
 
+def test_in_person_conversation_has_a_stable_tenant_scoped_meeting_without_crm_or_schedule(
+    app: FastAPI,
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/api/v1/interactions",
+        json={"title": "In-person conversation", "interactionType": "face_to_face_meeting"},
+    )
+    assert created.status_code == 201, created.text
+    interaction = created.json()
+    interaction_path = f"/api/v1/interactions/{interaction['id']}"
+    meeting_id = interaction["meetingId"]
+    assert meeting_id is not None
+    assert interaction["organisationId"] == str(PRIMARY_ORGANISATION_ID)
+    assert interaction["createdByUserId"] == str(PRIMARY_USER_ID)
+    for field in (
+        "companyId",
+        "opportunityId",
+        "scheduledStartAt",
+        "scheduledEndAt",
+        "meetingPlatform",
+        "meetingUrl",
+        "externalMeetingId",
+        "ingestionState",
+    ):
+        assert interaction[field] is None
+
+    meeting_path = f"/api/v1/meetings/{meeting_id}"
+    meeting = client.get(meeting_path)
+    assert meeting.status_code == 200, meeting.text
+    assert meeting.json()["id"] == meeting_id
+    assert meeting.json()["interactionId"] == interaction["id"]
+    assert meeting.json()["organisationId"] == str(PRIMARY_ORGANISATION_ID)
+    assert meeting.json()["ownerUserId"] == str(PRIMARY_USER_ID)
+    assert meeting.json()["meetingType"] == "in_person"
+    assert meeting.json()["status"] == "scheduled"
+    assert meeting.json()["companyId"] is None and meeting.json()["opportunityId"] is None
+    history = client.get(f"{meeting_path}/history")
+    assert history.status_code == 200, history.text
+    assert [
+        (event["action"], event["entityType"], event["entityId"], event["actorUserId"]) for event in history.json()
+    ] == [("created", "meeting", meeting_id, str(PRIMARY_USER_ID))]
+
+    for action, expected_status in (("start", "in_progress"), ("complete", "completed")):
+        updated = client.post(f"{interaction_path}/{action}", json={})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["meetingId"] == meeting_id
+        assert updated.json()["scheduledStartAt"] is None
+        assert updated.json()["lifecycleStatus"] == expected_status
+
+    completed_meeting = client.get(meeting_path)
+    assert completed_meeting.status_code == 200, completed_meeting.text
+    assert completed_meeting.json()["status"] == "completed"
+    incompatible = client.patch(interaction_path, json={"interactionType": "workshop"})
+    assert incompatible.status_code == 422
+    assert incompatible.json()["code"] == "incompatible_interaction_type"
+
+    app.dependency_overrides[get_current_user] = cast_auth_dependency(secondary_user())
+    try:
+        assert client.get(meeting_path).status_code == 404
+        assert client.get(interaction_path).status_code == 404
+    finally:
+        app.dependency_overrides.pop(get_current_user)
+
+
+@pytest.mark.parametrize("interaction_type", ["manual_interaction", "phone_call", "conference_interaction", "workshop"])
+def test_non_meeting_conversation_creation_does_not_create_a_meeting(
+    client: TestClient,
+    interaction_type: str,
+) -> None:
+    interaction = create_interaction(client, interaction_type=interaction_type)
+    assert interaction["meetingId"] is None
+
+
+def test_existing_standalone_conversations_keep_their_missing_meeting_and_type_flexibility(client: TestClient) -> None:
+    interaction = create_interaction(client, interaction_type="manual_interaction")
+    path = f"/api/v1/interactions/{interaction['id']}"
+    for interaction_type in ("face_to_face_meeting", "workshop"):
+        updated = client.patch(path, json={"interactionType": interaction_type})
+        assert updated.status_code == 200, updated.text
+        assert updated.json()["interactionType"] == interaction_type
+        assert updated.json()["meetingId"] is None
+
+
 def test_interaction_crud_filters_completion_and_terminal_lifecycle(client: TestClient) -> None:
     empty = client.get("/api/v1/interactions")
     assert empty.status_code == 200, empty.text
