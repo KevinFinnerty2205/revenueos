@@ -283,13 +283,13 @@ conversation proves that an owner's private-note phrase can find its conversatio
 without returning private note fields or a different private sentinel. Each acceptance
 scrubs its synthetic private workspace before soft-deleting its meeting fixture.
 
-The recording acceptance creates an online conversation without CRM links, saves
-private notes and explicitly starts microphone-only capture with Chromium's
-synthetic audio device. It verifies a saved audio chunk during capture, then stops
-and finalises the recording. The local worker produces the final transcript,
-private enhanced notes and a follow-up. The test verifies the exact original
-note in the enhanced text and the transcript-only follow-up, then confirms
-that the review status survives in a different browser context.
+The recording acceptance covers online and in-person conversations without CRM
+links. It saves private notes and explicitly starts microphone-only capture with
+Chromium's synthetic audio device. It verifies a saved audio chunk during capture,
+then stops and finalises the recording. The local worker produces the final
+transcript, private enhanced notes and a follow-up. The test verifies the exact
+original note in the enhanced text and the transcript-only follow-up, then
+confirms that the review status survives in a different browser context.
 
 CI provisions isolated PostgreSQL and private storage, applies migrations and
 starts the API and worker with a fixture role subject to row-level security and
@@ -297,9 +297,12 @@ explicit worker permissions. It uses deterministic providers and keeps outbound
 features disabled. Local runs use the same fixture environment from
 [`conversation-persistence`](../../.github/workflows/ci.yml).
 
-The automatic draft uses a meeting-backed final transcript. A standalone
-in-person conversation keeps its authorised recording transcript and supports
-the manual recording-aware Debrief flow.
+New in-person conversations use the same linked Meeting and final-transcript
+pipeline as online conversations. The link is stable from creation through
+capture and review, including when the conversation has no schedule, account or
+opportunity. The existing rules for meeting-linked type changes and lifecycle
+updates apply. Earlier in-person conversations that have no Meeting link retain
+their authorised recording transcript and support manual recording-aware Debrief.
 
 Uvicorn access logs are disabled in local, CI and production start commands because
 their default format includes query strings. The existing structured HTTP log retains

@@ -22,6 +22,7 @@ from revenueos.domain import (
 from revenueos.errors import PublicAPIError
 from revenueos.interaction_compatibility import (
     interaction_transition_is_allowed,
+    meeting_status_for_interaction,
     meeting_type_for_interaction,
     project_interaction_to_meeting,
 )
@@ -369,66 +370,56 @@ class InteractionService:
         if request.interaction_type == InteractionType.ONLINE_MEETING:
             platform = request.meeting_platform or OnlineMeetingPlatform.OTHER
             safe_url, meeting_host = self._safe_meeting_reference(platform, request.meeting_url)
-            self.session.add_all(
-                (
-                    OnlineMeetingMetadata(
-                        id=uuid4(),
-                        organisation_id=self.tenant.organisation_id,
-                        interaction_id=interaction.id,
-                        meeting_platform=platform.value,
-                        safe_meeting_url=safe_url,
-                        meeting_host=meeting_host,
-                        external_meeting_id=request.external_meeting_id,
-                        ingestion_state="not_started",
-                    ),
-                    Meeting(
-                        id=uuid4(),
-                        organisation_id=self.tenant.organisation_id,
-                        interaction_id=interaction.id,
-                        title=interaction.title,
-                        description=None,
-                        meeting_date=(
-                            interaction.scheduled_start_at or interaction.actual_start_at or datetime.now(UTC)
-                        ),
-                        meeting_type="remote",
-                        status=(
-                            "completed"
-                            if interaction.lifecycle_status == InteractionLifecycleStatus.COMPLETED.value
-                            else (
-                                "cancelled"
-                                if interaction.lifecycle_status == InteractionLifecycleStatus.CANCELLED.value
-                                else "scheduled"
-                            )
-                        ),
-                        company_id=interaction.company_id,
-                        opportunity_id=interaction.opportunity_id,
-                        owner_user_id=self.tenant.user_id,
-                        created_by=self.tenant.user_id,
-                        updated_by=self.tenant.user_id,
-                    ),
+            self.session.add(
+                OnlineMeetingMetadata(
+                    id=uuid4(),
+                    organisation_id=self.tenant.organisation_id,
+                    interaction_id=interaction.id,
+                    meeting_platform=platform.value,
+                    safe_meeting_url=safe_url,
+                    meeting_host=meeting_host,
+                    external_meeting_id=request.external_meeting_id,
+                    ingestion_state="not_started",
                 )
             )
+        meeting: Meeting | None = None
+        if request.interaction_type in {InteractionType.ONLINE_MEETING, InteractionType.FACE_TO_FACE_MEETING}:
+            meeting_type = meeting_type_for_interaction(interaction.interaction_type)
+            assert meeting_type is not None
+            meeting = Meeting(
+                id=uuid4(),
+                organisation_id=self.tenant.organisation_id,
+                interaction_id=interaction.id,
+                title=interaction.title,
+                description=None,
+                meeting_date=interaction.scheduled_start_at or interaction.actual_start_at or datetime.now(UTC),
+                meeting_type=meeting_type,
+                status=meeting_status_for_interaction(interaction.lifecycle_status),
+                company_id=interaction.company_id,
+                opportunity_id=interaction.opportunity_id,
+                owner_user_id=self.tenant.user_id,
+                created_by=self.tenant.user_id,
+                updated_by=self.tenant.user_id,
+            )
+            self.session.add(meeting)
         await self._flush()
         self.session.add(self._audit(interaction.id, InteractionAuditAction.CREATED, self._create_fields()))
-        if request.interaction_type == InteractionType.ONLINE_MEETING:
-            self.session.add(
-                self._audit(
-                    interaction.id,
-                    InteractionAuditAction.MEETING_LINKED,
-                    ["meeting_id"],
-                )
-            )
-            linked = await self.repository.get_interaction(self.tenant.organisation_id, interaction.id)
-            if linked is not None and linked.meeting_id is not None:
-                self.session.add(
+        if meeting is not None:
+            self.session.add_all(
+                (
+                    self._audit(
+                        interaction.id,
+                        InteractionAuditAction.MEETING_LINKED,
+                        ["meeting_id"],
+                    ),
                     MeetingAuditEvent(
                         id=uuid4(),
                         organisation_id=self.tenant.organisation_id,
-                        meeting_id=linked.meeting_id,
+                        meeting_id=meeting.id,
                         actor_user_id=self.tenant.user_id,
                         action="created",
                         entity_type="meeting",
-                        entity_id=linked.meeting_id,
+                        entity_id=meeting.id,
                         changed_fields=[
                             "company_id",
                             "meeting_date",
@@ -438,8 +429,9 @@ class InteractionService:
                             "status",
                             "title",
                         ],
-                    )
+                    ),
                 )
+            )
         saved = await self._commit_interaction(interaction)
         logger.info(
             "phone_call_created" if interaction.interaction_type == "phone_call" else "interaction_created",
