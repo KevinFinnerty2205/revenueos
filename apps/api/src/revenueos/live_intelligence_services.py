@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from revenueos.ai_provider_errors import ProviderError
 from revenueos.beta_services import BetaService
 from revenueos.config import Settings
+from revenueos.database import set_tenant_database_context
 from revenueos.errors import PublicAPIError
 from revenueos.live_intelligence_contracts import (
     LiveBriefItemInput,
@@ -211,7 +212,7 @@ class LiveInteractionIntelligenceService:
                 "interaction_type": interaction.interaction_type,
             },
         )
-        return await self._response(interaction, live_session)
+        return await self._read_committed_response(interaction, live_session)
 
     async def stop(
         self,
@@ -242,7 +243,7 @@ class LiveInteractionIntelligenceService:
                 "stop_reason": request.reason,
             },
         )
-        return await self._response(interaction, live_session)
+        return await self._read_committed_response(interaction, live_session)
 
     async def process(
         self,
@@ -510,7 +511,7 @@ class LiveInteractionIntelligenceService:
             },
         )
         return self._process_response(
-            await self._response(interaction, live_session),
+            await self._read_committed_response(interaction, live_session),
             processed=True,
             new_segment_count=len(new_in_window),
         )
@@ -555,7 +556,7 @@ class LiveInteractionIntelligenceService:
                 "signal_dismissed_count": 1,
             },
         )
-        return await self._response(interaction, live_session)
+        return await self._read_committed_response(interaction, live_session)
 
     async def reconcile(self, interaction_id: UUID) -> LiveReconcileResponse:
         self.beta.require_feature("liveInteractionIntelligence")
@@ -608,8 +609,17 @@ class LiveInteractionIntelligenceService:
                 "reconciliation_unresolved_count": counts["unresolved"],
             },
         )
-        response = await self._response(interaction, live_session)
+        response = await self._read_committed_response(interaction, live_session)
         return LiveReconcileResponse(**response.model_dump(), reconciled=True)
+
+    async def _read_committed_response(
+        self,
+        interaction: Interaction,
+        live_session: LiveInteractionSession,
+    ) -> LiveIntelligenceResponse:
+        # The write commit clears the PostgreSQL tenant setting before readback.
+        await set_tenant_database_context(self.session, self.tenant.organisation_id)
+        return await self._response(interaction, live_session)
 
     async def _response(
         self,

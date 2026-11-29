@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from revenueos.beta_services import BetaService
 from revenueos.config import Settings
+from revenueos.database import set_tenant_database_context
 from revenueos.errors import PublicAPIError
 from revenueos.live_intelligence_maintenance import delete_live_intelligence
 from revenueos.models import (
@@ -694,6 +695,8 @@ class ProgressiveTranscriptionService:
             allowed_lifecycle={"recording"},
         )
         await self._reserve_provider_session()
+        # The quota commit ends the transaction and its tenant setting.
+        await set_tenant_database_context(self.session, self.tenant.organisation_id)
         await self._require_recording_authority(
             interaction_id,
             recording_session_id,
