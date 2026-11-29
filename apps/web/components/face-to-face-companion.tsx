@@ -216,6 +216,8 @@ function FaceToFaceCompanionSession({
   const [error, setError] = useState<string | null>(null);
   const [recordingActivity, setRecordingActivity] =
     useState<RecordingActivity | null>(null);
+  const [progressiveSourceRecordingId, setProgressiveSourceRecordingId] =
+    useState<string>();
   const recordingEnabled = capabilities?.featureFlags.recordingCapture === true;
   const recoveryRecording =
     recordingEnabled &&
@@ -1166,6 +1168,7 @@ function FaceToFaceCompanionSession({
                 }}
                 onActivityChange={handleRecordingActivityChange}
                 onFinalized={handleRecordingFinalized}
+                onProgressiveSourceReady={setProgressiveSourceRecordingId}
               />
             </div>
           ) : null}
@@ -1318,6 +1321,7 @@ function FaceToFaceCompanionSession({
           organisationId={organisationId}
           interactionInProgress={interaction.lifecycleStatus === "in_progress"}
           interactionCompleted={interaction.lifecycleStatus === "completed"}
+          progressiveSourceRecordingId={progressiveSourceRecordingId}
         />
       ) : null}
     </div>

@@ -117,6 +117,17 @@ function availableResponse(): LiveIntelligenceResponse {
   });
 }
 
+function unavailableResponse(): LiveIntelligenceResponse {
+  return {
+    ...availableResponse(),
+    availability: "unavailable",
+    state: "unavailable",
+    safeMessage:
+      "Live Intelligence is unavailable without an authorised progressive source. Use Debrief afterwards.",
+    sourceKind: null,
+  };
+}
+
 function processResponse(overrides: Partial<LiveIntelligenceResponse> = {}) {
   return {
     ...liveResponse(overrides),
@@ -214,23 +225,9 @@ describe("LiveInteractionIntelligence", () => {
   });
 
   it("shows unavailable fallback and a compact final reconciliation", async () => {
-    const unavailable = liveResponse({
-      availability: "unavailable",
-      state: "unavailable",
-      safeMessage:
-        "Live Intelligence is unavailable without an authorised progressive source. Use Debrief afterwards.",
-      sourceKind: null,
-      sessionId: null,
-      signals: [],
-      objectives: [],
-      openQuestions: [],
-      reconciliation: null,
-      generatedAt: null,
-      updatedAt: null,
-    });
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(jsonResponse(unavailable))
+      .mockResolvedValueOnce(jsonResponse(unavailableResponse()))
       .mockResolvedValue(
         jsonResponse(
           liveResponse({
@@ -256,6 +253,119 @@ describe("LiveInteractionIntelligence", () => {
     view.unmount();
     render(<LiveInteractionIntelligence {...identity} interactionCompleted />);
     expect(await screen.findByText(/1 confirmed · 1 revised/i)).toBeVisible();
+  });
+
+  it("refreshes after the first verified source and still waits for explicit enablement", async () => {
+    const methods: string[] = [];
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      methods.push(init?.method ?? "GET");
+      if (String(input).endsWith("/start")) {
+        return Promise.resolve(jsonResponse(liveResponse()));
+      }
+      return Promise.resolve(
+        jsonResponse(
+          methods.length === 1 ? unavailableResponse() : availableResponse(),
+        ),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const view = render(<LiveInteractionIntelligence {...identity} />);
+    await screen.findByRole("heading", {
+      name: "Live Intelligence unavailable",
+    });
+    view.rerender(
+      <LiveInteractionIntelligence {...identity} interactionInProgress />,
+    );
+    expect(methods).toEqual(["GET"]);
+    const withSource = (
+      <LiveInteractionIntelligence
+        {...identity}
+        interactionInProgress
+        progressiveSourceRecordingId="recording-1"
+      />
+    );
+    view.rerender(withSource);
+    const enable = await screen.findByRole("button", {
+      name: "Enable Live Intelligence",
+    });
+    expect(methods).toEqual(["GET", "GET"]);
+
+    fireEvent.click(enable);
+    expect(
+      await screen.findByRole("heading", { name: "Live Companion" }),
+    ).toBeVisible();
+    expect(methods).toEqual(["GET", "GET", "POST"]);
+  });
+
+  it("ignores a pending availability read superseded by the verified source", async () => {
+    const previous = deferred<Response>();
+    const fetchMock = vi
+      .fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>()
+      .mockReturnValueOnce(previous.promise)
+      .mockResolvedValueOnce(jsonResponse(availableResponse()));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = render(
+      <LiveInteractionIntelligence {...identity} interactionInProgress />,
+    );
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    const previousSignal = fetchMock.mock.calls[0]?.[1]?.signal;
+    view.rerender(
+      <LiveInteractionIntelligence
+        {...identity}
+        interactionInProgress
+        progressiveSourceRecordingId="recording-1"
+      />,
+    );
+    await screen.findByRole("button", { name: "Enable Live Intelligence" });
+    expect(previousSignal?.aborted).toBe(true);
+    await act(async () => {
+      previous.resolve(jsonResponse(unavailableResponse()));
+    });
+    expect(
+      screen.getByRole("button", { name: "Enable Live Intelligence" }),
+    ).toBeVisible();
+  });
+
+  it("keeps a newer processed update when a source refresh returns late", async () => {
+    const refresh = deferred<Response>();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(liveResponse()))
+      .mockReturnValueOnce(refresh.promise);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        String(input).endsWith("/process")
+          ? Promise.resolve(
+              jsonResponse(processResponse({ safeMessage: "Latest signals" })),
+            )
+          : read(),
+      ),
+    );
+    vi.useFakeTimers();
+    const view = render(
+      <LiveInteractionIntelligence {...identity} interactionInProgress />,
+    );
+    await act(async () => {});
+    view.rerender(
+      <LiveInteractionIntelligence
+        {...identity}
+        interactionInProgress
+        progressiveSourceRecordingId="recording-1"
+      />,
+    );
+    expect(read).toHaveBeenCalledTimes(2);
+    await advancePolling();
+    expect(screen.getByText("Latest signals")).toBeVisible();
+
+    await act(async () => {
+      refresh.resolve(
+        jsonResponse(liveResponse({ safeMessage: "Old signals" })),
+      );
+    });
+    expect(screen.getByText("Latest signals")).toBeVisible();
+    expect(screen.queryByText("Old signals")).not.toBeInTheDocument();
   });
 
   it("keeps a mismatched exact response hidden and recovers on explicit retry", async () => {
@@ -435,6 +545,48 @@ describe("LiveInteractionIntelligence", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Verified completed session")).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("accepts completion while a command from the live phase is still pending", async () => {
+    const dismiss = deferred<Response>();
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse(liveResponse()))
+      .mockResolvedValueOnce(
+        jsonResponse(
+          liveResponse({
+            state: "completed",
+            safeMessage: "Verified completion",
+          }),
+        ),
+      );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) =>
+        String(input).endsWith("/dismiss") ? dismiss.promise : read(),
+      ),
+    );
+    const view = render(
+      <LiveInteractionIntelligence {...identity} interactionInProgress />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Dismiss possible buying signal",
+      }),
+    );
+    view.rerender(
+      <LiveInteractionIntelligence {...identity} interactionCompleted />,
+    );
+    expect(await screen.findByText("Verified completion")).toBeVisible();
+
+    await act(async () => {
+      dismiss.resolve(
+        jsonResponse(liveResponse({ safeMessage: "Older live response" })),
+      );
+    });
+    expect(screen.getByText("Verified completion")).toBeVisible();
+    expect(screen.queryByText("Older live response")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 

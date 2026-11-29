@@ -316,6 +316,7 @@ export function RecordingFoundation({
   onActivityChange,
   onElapsedSecondsChange,
   onFinalized,
+  onProgressiveSourceReady,
   recoveryRecording,
   onRecoveryResolved,
   onRecoveryListVerified,
@@ -336,6 +337,7 @@ export function RecordingFoundation({
   onActivityChange?: (activity: RecordingActivity) => void;
   onElapsedSecondsChange?: (seconds: number) => void;
   onFinalized?: (recording: RecordingSession) => void;
+  onProgressiveSourceReady?: (recordingId: string) => void;
   recoveryRecording?: RecordingSession;
   onRecoveryResolved?: (recording: RecordingSession) => void;
   onRecoveryListVerified?: (recordings: RecordingSession[]) => void;
@@ -1030,7 +1032,7 @@ export function RecordingFoundation({
     setState("requesting_permission");
     setError(null);
     setSourceNotice(null);
-    captureGenerationRef.current += 1;
+    const captureGeneration = ++captureGenerationRef.current;
     loadGenerationRef.current += 1;
     loadAbortControllerRef.current?.abort();
     loadAbortControllerRef.current = null;
@@ -1142,6 +1144,7 @@ export function RecordingFoundation({
       uploadQueueRef.current = Promise.resolve();
       controlQueueRef.current = Promise.resolve();
       if (progressiveTranscriptionEnabled) {
+        let sourceReported = false;
         setProgressiveTranscriptEvents([]);
         try {
           preparedProgressiveCapture =
@@ -1152,10 +1155,27 @@ export function RecordingFoundation({
               externalProcessingAcknowledged: consentConfirmed,
               initiallyPaused: true,
               onEvents: (events) => {
-                if (!mountedRef.current || cancelledRef.current) return;
+                if (
+                  captureUploadCancelled(captureGeneration) ||
+                  recordingRef.current?.id !== started.id
+                ) {
+                  return;
+                }
                 setProgressiveTranscriptEvents((current) =>
                   reconcileProgressiveTranscriptEvents(current, events),
                 );
+                if (
+                  !sourceReported &&
+                  events.some(
+                    (event) =>
+                      event.kind === "final" &&
+                      typeof event.text === "string" &&
+                      event.text.trim().length > 0,
+                  )
+                ) {
+                  sourceReported = true;
+                  onProgressiveSourceReady?.(started.id);
+                }
               },
               onRecoverableError: () => {
                 progressiveCaptureRef.current = null;
