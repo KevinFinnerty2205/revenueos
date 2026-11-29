@@ -317,6 +317,7 @@ export function RecordingFoundation({
   onElapsedSecondsChange,
   onFinalized,
   onProgressiveSourceReady,
+  onRecordingCancelled,
   recoveryRecording,
   onRecoveryResolved,
   onRecoveryListVerified,
@@ -338,6 +339,7 @@ export function RecordingFoundation({
   onElapsedSecondsChange?: (seconds: number) => void;
   onFinalized?: (recording: RecordingSession) => void;
   onProgressiveSourceReady?: (recordingId: string) => void;
+  onRecordingCancelled?: (recordingId: string) => void;
   recoveryRecording?: RecordingSession;
   onRecoveryResolved?: (recording: RecordingSession) => void;
   onRecoveryListVerified?: (recordings: RecordingSession[]) => void;
@@ -1608,6 +1610,7 @@ export function RecordingFoundation({
         }
         locallyStartedSessionRef.current = false;
         onRecoveryResolved?.(cancelled);
+        onRecordingCancelled?.(cancelled.id);
       } catch (requestError: unknown) {
         if (!mountedRef.current) return;
         setState("failed");

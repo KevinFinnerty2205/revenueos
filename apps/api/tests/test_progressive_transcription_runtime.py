@@ -735,14 +735,39 @@ def test_authenticated_local_transport_replays_lost_responses_and_final_drain(
     assert live_source.json()["sourceKind"] == "progressive_transcript"
 
 
-def test_first_voiced_turn_after_silence_uses_a_dense_durable_cursor() -> None:
-    app = create_app(runtime_settings())
+def test_live_intelligence_consumes_first_voiced_turn_until_recording_cancelled() -> None:
+    settings = runtime_settings()
+    settings.feature_live_interaction_intelligence_enabled = True
+    settings.feature_live_interaction_external_ai_enabled = False
+    app = create_app(settings)
     provider = SilentThenVoicedFixtureProvider()
     runtime: ProgressiveTranscriptionRuntime = app.state.progressive_transcription_runtime
     runtime.provider_factory = lambda _settings: provider
     with TestClient(app) as client:
         interaction_id, recording_id = prepare_live_recording(client)
-        base_path = f"/api/v1/interactions/{interaction_id}/progressive-transcription/sessions"
+        interaction_path = f"/api/v1/interactions/{interaction_id}"
+        base_path = f"{interaction_path}/progressive-transcription/sessions"
+        live_path = f"{interaction_path}/live-intelligence"
+        no_source = {
+            "interactionId": interaction_id,
+            "organisationId": str(PRIMARY_ORGANISATION_ID),
+            "availability": "unavailable",
+            "state": "unavailable",
+            "safeMessage": "Live Intelligence is unavailable without an authorised progressive source. Use Debrief afterwards.",
+            "sourceKind": None,
+            "sessionId": None,
+            "signals": [],
+            "objectives": [],
+            "openQuestions": [],
+            "reconciliation": None,
+            "generatedAt": None,
+            "updatedAt": None,
+            "nextPollSeconds": settings.private_beta_live_processing_interval_seconds,
+        }
+        initial = client.get(live_path)
+        assert initial.status_code == 200, initial.text
+        assert initial.json() == no_source
+
         started = client.post(
             base_path,
             json={
@@ -753,6 +778,7 @@ def test_first_voiced_turn_after_silence_uses_a_dense_durable_cursor() -> None:
         )
         assert started.status_code == 200, started.text
         session_id = str(started.json()["sessionId"])
+        audio = base64.b64encode(synthetic_pcm()).decode("ascii")
         for sequence_number in (0, 1):
             submitted = client.post(
                 f"{base_path}/{session_id}/audio",
@@ -761,16 +787,41 @@ def test_first_voiced_turn_after_silence_uses_a_dense_durable_cursor() -> None:
                     "startMs": sequence_number * 100,
                     "endMs": (sequence_number + 1) * 100,
                     "mimeType": PROGRESSIVE_PCM_MIME_TYPE,
-                    "audioBase64": base64.b64encode(synthetic_pcm()).decode("ascii"),
+                    "audioBase64": audio,
                     "externalProcessingAcknowledged": True,
                 },
             )
             assert submitted.status_code == 200, submitted.text
+            if sequence_number == 0:
+                assert submitted.json()["events"] == []
+                silent = client.get(live_path)
+                assert silent.status_code == 200, silent.text
+                assert silent.json() == no_source
+        assert [(item["kind"], item["text"]) for item in submitted.json()["events"]] == [
+            ("final", "Voiced after silence."),
+        ]
+
+        live_available = client.get(live_path)
+        assert live_available.status_code == 200, live_available.text
+        assert live_available.json()["availability"] == "available"
+        assert live_available.json()["sourceKind"] == "progressive_transcript"
+        live_started = client.post(f"{live_path}/start", json={"externalProcessingAcknowledged": False})
+        assert live_started.status_code == 200, live_started.text
+        assert live_started.json()["state"] == "active"
+        live_session_id = live_started.json()["sessionId"]
+        assert live_session_id is not None
+        processed = client.post(f"{live_path}/process", json={"idempotencyKey": "first-voiced-window"})
+        assert processed.status_code == 200, processed.text
+        assert processed.json()["sessionId"] == live_session_id
+        assert processed.json()["processed"] is True
+        assert processed.json()["newSegmentCount"] == 1
+
         finished = client.post(
             f"{base_path}/{session_id}/finish",
             json={"externalProcessingAcknowledged": True},
         )
         assert finished.status_code == 200, finished.text
+        assert finished.json()["lifecycle"] == "finished"
 
         async def assert_dense_segment() -> None:
             engine = create_async_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
@@ -797,6 +848,22 @@ def test_first_voiced_turn_after_silence_uses_a_dense_durable_cursor() -> None:
                 await engine.dispose()
 
         asyncio.run(assert_dense_segment())
+
+        cancelled = client.post(
+            f"{interaction_path}/recordings/{recording_id}/cancel",
+            json={"idempotencyKey": "cancel-voiced-recording"},
+        )
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["id"] == recording_id
+        assert cancelled.json()["lifecycleStatus"] == "cancelled"
+        assert provider.connection.close_calls == 1
+
+        retired = client.get(live_path)
+        assert retired.status_code == 200, retired.text
+        assert retired.json() == no_source
+        stale = client.post(f"{live_path}/process", json={"idempotencyKey": "stale-voiced-window"})
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["code"] == "live_intelligence_not_started"
 
 
 def test_poll_withdrawal_cancels_before_any_reconnect_or_processing(

@@ -63,7 +63,7 @@ const responseKeys = [
   "nextPollSeconds",
 ];
 
-type ResponseKind = "process" | "reconcile";
+type ResponseKind = "read" | "process" | "reconcile";
 
 type ExpectedLiveIdentity = {
   interactionId: string;
@@ -270,7 +270,9 @@ export function decodeLiveIntelligenceResponse(
     !isText(safeMessage) ||
     !(sourceKind === null || sourceKind === "progressive_transcript") ||
     !(sessionId === null || isText(sessionId)) ||
-    (expected.sessionId !== undefined && sessionId !== expected.sessionId) ||
+    (expected.sessionId !== undefined &&
+      sessionId !== expected.sessionId &&
+      !(kind === "read" && sessionId === null)) ||
     !isUniqueList(signals, 100, isSignal, (signal) => signal.id) ||
     !isUniqueList(
       objectives,
