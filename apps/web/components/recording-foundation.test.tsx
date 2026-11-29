@@ -2295,6 +2295,7 @@ describe("RecordingFoundation", () => {
 
   it("requires an exact cancellation acknowledgement before releasing the recovery block", async () => {
     const onRecoveryResolved = vi.fn();
+    const onRecordingCancelled = vi.fn();
     const onActivityChange = vi.fn();
     const cancel = vi
       .fn()
@@ -2327,6 +2328,7 @@ describe("RecordingFoundation", () => {
         recoveryRecording={stoppedRecording}
         onActivityChange={onActivityChange}
         onRecoveryResolved={onRecoveryResolved}
+        onRecordingCancelled={onRecordingCancelled}
       />,
     );
     const cancelButton = await screen.findByRole("button", {
@@ -2338,11 +2340,15 @@ describe("RecordingFoundation", () => {
       "The recording response did not match this interaction.",
     );
     expect(onRecoveryResolved).not.toHaveBeenCalled();
+    expect(onRecordingCancelled).not.toHaveBeenCalled();
     expect(onActivityChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ blocksInteractionCompletion: true }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Cancel recording" }));
     await waitFor(() => expect(onRecoveryResolved).toHaveBeenCalledOnce());
+    expect(onRecordingCancelled).toHaveBeenCalledExactlyOnceWith(
+      stoppedRecording.id,
+    );
     expect(onRecoveryResolved).toHaveBeenCalledWith(
       expect.objectContaining({
         id: stoppedRecording.id,

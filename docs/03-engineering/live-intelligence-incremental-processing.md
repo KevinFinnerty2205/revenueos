@@ -51,6 +51,13 @@ responses after an enable, disable, dismiss or reconciliation action begins and
 stops polling when the Interaction ends. A dismissal must be confirmed for the
 requested signal, and reconciliation must return an explicit final comparison.
 
+If confirmed cancellation or batch transcription retires the progressive
+source, an authenticated availability read for the same Conversation and
+organisation can confirm that there is no live session. That read replaces
+the old provisional panel. An action that reports a missing session or source
+triggers verification. The usual session checks still apply to action and
+processing responses.
+
 This implementation uses bounded synchronous work from the polling request. It does
 not introduce WebSockets, a broker, Redis, Celery or another worker. A future
 external provider would need separately approved timeout, unknown-outcome and claim

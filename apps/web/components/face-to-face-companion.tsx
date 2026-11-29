@@ -523,6 +523,13 @@ function FaceToFaceCompanionSession({
     [appendCompanionWarning, interactionId],
   );
 
+  const handleRecordingCancelled = useCallback((recordingId: string) => {
+    if (!sessionActiveRef.current) return;
+    setProgressiveSourceRecordingId((current) =>
+      current === recordingId ? undefined : current,
+    );
+  }, []);
+
   const handleRecoveryResolved = useCallback(
     (recording: RecordingSession) => {
       if (!sessionActiveRef.current || recoveryRecording === null) return;
@@ -1169,6 +1176,7 @@ function FaceToFaceCompanionSession({
                 onActivityChange={handleRecordingActivityChange}
                 onFinalized={handleRecordingFinalized}
                 onProgressiveSourceReady={setProgressiveSourceRecordingId}
+                onRecordingCancelled={handleRecordingCancelled}
               />
             </div>
           ) : null}

@@ -91,6 +91,12 @@ describe("decodeLiveIntelligenceResponse", () => {
       expect(
         decodeLiveIntelligenceResponse(value, interactionIdentity),
       ).toEqual(value);
+      expect(decodeLiveIntelligenceResponse(value, identity, "read")).toEqual(
+        value,
+      );
+      expect(() => decodeLiveIntelligenceResponse(value, identity)).toThrow(
+        LIVE_INTELLIGENCE_IDENTITY_ERROR,
+      );
     },
   );
 
@@ -181,6 +187,48 @@ describe("decodeLiveIntelligenceResponse", () => {
       decodeLiveIntelligenceResponse(
         { ...inactive("available"), openQuestions: [question] },
         interactionIdentity,
+      ),
+    ).toThrow(LIVE_INTELLIGENCE_IDENTITY_ERROR);
+  });
+
+  it.each([
+    ["replacement session", { ...active, sessionId: "session-2" }],
+    [
+      "foreign interaction",
+      { ...inactive("unavailable"), interactionId: "interaction-2" },
+    ],
+    [
+      "foreign organisation",
+      { ...inactive("unavailable"), organisationId: "organisation-2" },
+    ],
+    [
+      "signals without a session",
+      { ...inactive("unavailable"), signals: [signal] },
+    ],
+    [
+      "receipt fields",
+      { ...inactive("unavailable"), processed: false, newSegmentCount: 0 },
+    ],
+  ])("rejects %s in a status read", (_name, value) => {
+    expect(() =>
+      decodeLiveIntelligenceResponse(value, identity, "read"),
+    ).toThrow(LIVE_INTELLIGENCE_IDENTITY_ERROR);
+  });
+
+  it("keeps process and reconciliation receipts bound to their session", () => {
+    const absent = inactive("unavailable");
+    expect(() =>
+      decodeLiveIntelligenceResponse(
+        { ...absent, processed: false, newSegmentCount: 0 },
+        identity,
+        "process",
+      ),
+    ).toThrow(LIVE_INTELLIGENCE_IDENTITY_ERROR);
+    expect(() =>
+      decodeLiveIntelligenceResponse(
+        { ...absent, reconciled: true },
+        identity,
+        "reconcile",
       ),
     ).toThrow(LIVE_INTELLIGENCE_IDENTITY_ERROR);
   });

@@ -63,6 +63,14 @@ function safeError(reason: unknown, fallback: string): string {
   return reason instanceof ApiClientError ? reason.message : fallback;
 }
 
+function hasStatusConflict(reason: unknown, code: string): boolean {
+  return (
+    reason instanceof ApiClientError &&
+    reason.status === 409 &&
+    reason.code === code
+  );
+}
+
 export function LiveInteractionIntelligence(
   props: LiveInteractionIntelligenceProps,
 ) {
@@ -93,15 +101,23 @@ function LiveInteractionIntelligenceSession({
   const loadEpoch = useRef(0);
   const pendingCommandPhase = useRef<number | null>(null);
   const processingRef = useRef(false);
+  const statusRefreshRequired = useRef(false);
   const basePath = `/api/v1/interactions/${encodeURIComponent(interactionId)}/live-intelligence`;
   const sourceToCheck = interactionInProgress
     ? progressiveSourceRecordingId
     : undefined;
+  const previousSource = useRef(sourceToCheck);
 
   const acceptLive = useCallback((response: LiveIntelligenceResponse) => {
     latestLive.current = response;
+    statusRefreshRequired.current = false;
     setLive(response);
     setError(null);
+  }, []);
+
+  const refreshStatus = useCallback(() => {
+    statusRefreshRequired.current = true;
+    setRetryKey((current) => current + 1);
   }, []);
 
   const isCurrent = useCallback(
@@ -124,12 +140,15 @@ function LiveInteractionIntelligenceSession({
     [interactionCompleted, interactionInProgress],
   );
 
-  useLayoutEffect(
-    () => () => {
+  useLayoutEffect(() => {
+    if (previousSource.current !== undefined && sourceToCheck === undefined) {
+      statusRefreshRequired.current = true;
+    }
+    previousSource.current = sourceToCheck;
+    return () => {
       loadEpoch.current += 1;
-    },
-    [interactionCompleted, retryKey, sourceToCheck],
-  );
+    };
+  }, [interactionCompleted, retryKey, sourceToCheck]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -140,22 +159,36 @@ function LiveInteractionIntelligenceSession({
     const loadIsCurrent = () =>
       !controller.signal.aborted &&
       isCurrent(epoch) &&
-      load === loadEpoch.current &&
+      load === loadEpoch.current;
+    const stateIsCurrent = () =>
       previousLive === latestLive.current &&
       pendingCommandPhase.current !== lifecycleEpoch.current;
+    const sessionIsCurrent = () =>
+      previousLive?.sessionId === latestLive.current?.sessionId;
     void apiRequest<unknown>(basePath, { signal: controller.signal })
       .then((payload) => {
         if (!loadIsCurrent()) return;
-        acceptLive(
-          decodeLiveIntelligenceResponse(payload, {
-            interactionId,
-            organisationId,
-            sessionId: expectedSessionId,
-          }),
+        const response = decodeLiveIntelligenceResponse(
+          payload,
+          { interactionId, organisationId, sessionId: expectedSessionId },
+          "read",
         );
+        // An empty status can retire the same session after a newer signal update.
+        const confirmsAbsence =
+          response.sessionId === null &&
+          sessionIsCurrent() &&
+          (expectedSessionId !== undefined || statusRefreshRequired.current);
+        if (stateIsCurrent() || confirmsAbsence) acceptLive(response);
       })
       .catch((requestError: unknown) => {
-        if (!loadIsCurrent()) return;
+        if (
+          !loadIsCurrent() ||
+          !(
+            stateIsCurrent() ||
+            (statusRefreshRequired.current && sessionIsCurrent())
+          )
+        )
+          return;
         setError({
           message: safeError(
             requestError,
@@ -188,6 +221,7 @@ function LiveInteractionIntelligenceSession({
         phase !== lifecycleEpoch.current ||
         pendingCommandPhase.current !== null ||
         processingRef.current ||
+        statusRefreshRequired.current ||
         !canProcess(latestLive.current) ||
         latestLive.current?.sessionId !== sessionId
       ) {
@@ -196,7 +230,10 @@ function LiveInteractionIntelligenceSession({
       processingRef.current = true;
       const epoch = requestEpoch.current;
       const pollIsCurrent = () =>
-        isCurrent(epoch) && phase === lifecycleEpoch.current;
+        isCurrent(epoch) &&
+        phase === lifecycleEpoch.current &&
+        !statusRefreshRequired.current &&
+        latestLive.current?.sessionId === sessionId;
       void apiRequest<unknown>(`${basePath}/process`, {
         method: "POST",
         body: JSON.stringify({ idempotencyKey: requestKey("live-poll") }),
@@ -213,6 +250,12 @@ function LiveInteractionIntelligenceSession({
         })
         .catch((requestError: unknown) => {
           if (!pollIsCurrent()) return;
+          if (
+            hasStatusConflict(requestError, "live_intelligence_not_started")
+          ) {
+            refreshStatus();
+            return;
+          }
           setError({
             message: safeError(
               requestError,
@@ -233,17 +276,23 @@ function LiveInteractionIntelligenceSession({
     isCurrent,
     nextPollSeconds,
     organisationId,
+    refreshStatus,
     sessionId,
   ]);
 
   async function mutate(command: LiveCommand) {
-    if (pendingCommandPhase.current !== null) return;
+    if (pendingCommandPhase.current !== null || statusRefreshRequired.current)
+      return;
     const epoch = ++requestEpoch.current;
     const phase = lifecycleEpoch.current;
     pendingCommandPhase.current = phase;
+    const previousLive = latestLive.current;
     const commandIsCurrent = () =>
-      isCurrent(epoch) && phase === lifecycleEpoch.current;
-    const expectedSessionId = latestLive.current?.sessionId ?? undefined;
+      isCurrent(epoch) &&
+      phase === lifecycleEpoch.current &&
+      !statusRefreshRequired.current &&
+      previousLive === latestLive.current;
+    const expectedSessionId = previousLive?.sessionId ?? undefined;
     setWorking(true);
     setError(null);
     try {
@@ -268,6 +317,15 @@ function LiveInteractionIntelligenceSession({
       if (command.expand) setExpanded(true);
     } catch (requestError: unknown) {
       if (commandIsCurrent()) {
+        if (
+          (expectedSessionId !== undefined &&
+            hasStatusConflict(requestError, "live_intelligence_not_started")) ||
+          (command.endpoint === "start" &&
+            hasStatusConflict(requestError, "live_source_unavailable"))
+        ) {
+          refreshStatus();
+          return;
+        }
         setError({ message: safeError(requestError, command.failure) });
       }
     } finally {

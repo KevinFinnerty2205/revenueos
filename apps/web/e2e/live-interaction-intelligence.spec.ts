@@ -400,7 +400,7 @@ test("optional Live Companion progresses and reconciles without exposing raw sou
   ).toBeVisible();
 });
 
-test("offers explicit enablement after the first final transcript turn", async ({
+test("offers explicit enablement after the first final turn and clears it after confirmed cancellation", async ({
   page,
 }) => {
   const prefix = `/api/v1/interactions/${interactionId}`;
@@ -438,6 +438,7 @@ test("offers explicit enablement after the first final transcript turn", async (
   let releaseFinal = false;
   let sourceAvailable = false;
   let liveStarts = 0;
+  let recordingCancelled = false;
 
   await page.route("http://localhost:8000/api/v1/**", async (route) => {
     const request = route.request();
@@ -484,6 +485,8 @@ test("offers explicit enablement after the first final transcript turn", async (
       });
     }
     if (path === `${prefix}/recordings/${recordingId}/cancel`) {
+      recordingCancelled = true;
+      sourceAvailable = false;
       return route.fulfill({
         json: { ...recording, lifecycleStatus: "cancelled", startedAt },
       });
@@ -496,7 +499,7 @@ test("offers explicit enablement after the first final transcript turn", async (
         nextAudioSequence = sequenceNumber + 1;
       }
       const audioReceived = nextAudioSequence > 0;
-      sourceAvailable = audioReceived && releaseFinal;
+      sourceAvailable = audioReceived && releaseFinal && !recordingCancelled;
       return route.fulfill({
         json: {
           sessionId,
@@ -534,13 +537,17 @@ test("offers explicit enablement after the first final transcript turn", async (
               availability: "unavailable",
               state: "unavailable",
               sourceKind: null,
-              safeMessage: "Waiting for an authorised progressive source.",
+              safeMessage: recordingCancelled
+                ? "Live Intelligence is unavailable without an authorised progressive source. Use Debrief afterwards."
+                : "Waiting for an authorised progressive source.",
             },
       });
     }
     if (path === `${prefix}/live-intelligence/start`) {
       liveStarts += 1;
-      return route.fulfill({ json: liveResponse("active") });
+      return route.fulfill({
+        json: liveResponse("active", { processed: true }),
+      });
     }
     if (path === `${prefix}/start`) interactionStarted = true;
     if (path === prefix || path === `${prefix}/start`) {
@@ -595,6 +602,24 @@ test("offers explicit enablement after the first final transcript turn", async (
     page.getByRole("region", { name: "Live Companion" }),
   ).toBeVisible();
   expect(liveStarts).toBe(1);
+
+  const notes = page.getByLabel("Private live notes");
+  await notes.fill("Private note that survives cancellation.");
+  await page.getByRole("button", { name: "Cancel recording" }).click();
+  await expect(unavailable).toBeVisible();
+  await expect(
+    page.getByRole("region", { name: "Live Companion" }),
+  ).toHaveCount(0);
+  await expect(notes).toHaveValue("Private note that survives cancellation.");
+  expect(liveStarts).toBe(1);
+
+  if (process.env.CAPTURE_LIVE_SOURCE_RETIREMENT_SCREENSHOT === "1") {
+    await page
+      .getByRole("region", { name: "Live Intelligence unavailable" })
+      .screenshot({
+        path: "../../docs/07-sprints/assets/live-intelligence-source-retired.png",
+      });
+  }
 });
 
 function completedBrief() {
