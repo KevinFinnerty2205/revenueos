@@ -268,8 +268,9 @@ never briefing bodies or addresses.
 ### Persistence acceptance
 
 `pnpm test:e2e:full-stack` is the dedicated browser-to-API persistence gate. It
-requires a migrated PostgreSQL database and a running local API on port 8000;
-Playwright starts the web app, changes briefing preferences through the UI,
+requires a migrated PostgreSQL database, a local API on port 8000 and the
+deterministic local worker. Playwright starts the web app, changes briefing
+preferences through the UI,
 confirms the new row through the API, verifies it in an independent browser
 context, and restores the original values. It also creates a synthetic
 meeting-backed conversation, proves that a private note survives a reload, and
@@ -281,8 +282,24 @@ proves the result through both a browser reload and an API read. A separate synt
 conversation proves that an owner's private-note phrase can find its conversation
 without returning private note fields or a different private sentinel. Each acceptance
 scrubs its synthetic private workspace before soft-deleting its meeting fixture.
-CI provisions an isolated PostgreSQL service, migrates it and starts the API
-before running this gate.
+
+The recording acceptance creates an online conversation without CRM links, saves
+private notes and explicitly starts microphone-only capture with Chromium's
+synthetic audio device. It verifies a saved audio chunk during capture, then stops
+and finalises the recording. The local worker produces the final transcript,
+private enhanced notes and a follow-up. The test verifies the exact original
+note in the enhanced text and the transcript-only follow-up, then confirms
+that the review status survives in a different browser context.
+
+CI provisions isolated PostgreSQL and private storage, applies migrations and
+starts the API and worker with a fixture role subject to row-level security and
+explicit worker permissions. It uses deterministic providers and keeps outbound
+features disabled. Local runs use the same fixture environment from
+[`conversation-persistence`](../../.github/workflows/ci.yml).
+
+The automatic draft uses a meeting-backed final transcript. A standalone
+in-person conversation keeps its authorised recording transcript and supports
+the manual recording-aware Debrief flow.
 
 Uvicorn access logs are disabled in local, CI and production start commands because
 their default format includes query strings. The existing structured HTTP log retains

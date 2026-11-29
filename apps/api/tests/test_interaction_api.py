@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from revenueos.auth import AuthenticatedUser, get_current_user
 from revenueos.beta_maintenance import _export_payload
 from revenueos.interaction_contracts import InteractionUpdate
-from revenueos.interaction_repositories import InteractionRepository
+from revenueos.interaction_repositories import InteractionRecord, InteractionRepository
 from revenueos.interaction_services import InteractionService
 from revenueos.models import (
     CaptureSession,
@@ -713,6 +713,42 @@ def test_phone_non_connection_outcomes_remain_events_without_intelligence(
     assert completed.status_code == 200, completed.text
     assert completed.json()["callOutcome"] == outcome
     assert completed.json()["intelligenceState"] == "not_applicable"
+
+
+def test_interaction_mutations_return_the_aggregate_in_the_tenant_transaction(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_read = InteractionRepository.get_interaction
+
+    async def read_in_transaction(
+        repository: InteractionRepository,
+        organisation_id: UUID,
+        interaction_id: UUID,
+        *,
+        for_update: bool = False,
+    ) -> InteractionRecord | None:
+        # The authenticated PostgreSQL tenant setting applies only until commit.
+        assert repository.session.in_transaction()
+        return await original_read(repository, organisation_id, interaction_id, for_update=for_update)
+
+    monkeypatch.setattr(InteractionRepository, "get_interaction", read_in_transaction)
+    created = create_interaction(client, title="Conversation mutation readback", interaction_type="online_meeting")
+    meeting_id = created["meetingId"]
+    assert meeting_id is not None
+    updates = (
+        client.patch(f"/api/v1/interactions/{created['id']}", json={"title": "Renamed conversation"}),
+        client.post(f"/api/v1/interactions/{created['id']}/start", json={}),
+        client.post(f"/api/v1/interactions/{created['id']}/complete", json={}),
+    )
+    for response, status in zip(updates, ("planned", "in_progress", "completed"), strict=True):
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["id"] == created["id"]
+        assert body["organisationId"] == str(PRIMARY_ORGANISATION_ID)
+        assert body["meetingId"] == meeting_id
+        assert body["title"] == "Renamed conversation"
+        assert body["lifecycleStatus"] == status
 
 
 def test_interaction_crud_filters_completion_and_terminal_lifecycle(client: TestClient) -> None:

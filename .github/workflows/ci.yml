@@ -153,20 +153,87 @@ jobs:
       - name: Install Playwright Chromium
         run: pnpm --filter @revenueos/web exec playwright install --with-deps chromium
       - name: Run browser-to-API persistence acceptance
+        env:
+          AI_PROVIDER: mock
+          TRANSCRIPTION_PROVIDER: mock
+          API_VISUAL_STORAGE_BACKEND: local
+          API_FEATURE_RECORDING_CAPTURE_ENABLED: "true"
+          API_FEATURE_TRANSCRIPTION_ENABLED: "true"
+          API_FEATURE_AUTO_GENERATE_INTELLIGENCE_AFTER_TRANSCRIPTION: "true"
+          API_FEATURE_PROGRESSIVE_TRANSCRIPTION_ENABLED: "false"
+          API_FEATURE_LIVE_INTERACTION_INTELLIGENCE_ENABLED: "false"
+          API_FEATURE_OPENAI_PROVIDER_ENABLED: "false"
+          API_FEATURE_INTEGRATIONS_ENABLED: "false"
+          API_FEATURE_ACTION_EXECUTION_ENABLED: "false"
+          API_FEATURE_BRIEFING_DELIVERY_ENABLED: "false"
         run: |
           set -euo pipefail
+          uv --directory apps/api run python - <<'PY'
+          import asyncio
+
+          from revenueos.config import get_settings
+          from revenueos.database import create_engine, create_session_factory
+          from revenueos.development import ensure_development_identity
+          from revenueos.operations import WORKER_DISCOVERY_FUNCTIONS
+
+          async def provision_fixture():
+              engine = create_engine(get_settings())
+              assert engine is not None
+              session_factory = create_session_factory(engine)
+              assert session_factory is not None
+              role = "revenueos_fixture_runtime"
+              recording_discovery = "public.revenueos_recording_worker_eligible_organisations(integer)"
+              try:
+                  await ensure_development_identity(session_factory)
+                  async with engine.begin() as connection:
+                      for statement in (
+                          f"CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD 'local-ci-only'",
+                          f"GRANT CONNECT ON DATABASE revenueos TO {role}",
+                          f"GRANT USAGE ON SCHEMA public TO {role}",
+                          f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}",
+                          f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}",
+                          f"REVOKE ALL ON FUNCTION {recording_discovery} FROM PUBLIC",
+                      ):
+                          await connection.exec_driver_sql(statement)
+                      functions = [signature for _, signature in WORKER_DISCOVERY_FUNCTIONS]
+                      for signature in (*functions, recording_discovery):
+                          await connection.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION {signature} TO {role}")
+              finally:
+                  await engine.dispose()
+
+          asyncio.run(provision_fixture())
+          PY
+          export DATABASE_URL="postgresql+asyncpg://revenueos_fixture_runtime:local-ci-only@localhost:5432/revenueos"
+          export API_ENVIRONMENT=test
+          fixture_dir="$(mktemp -d)"
+          export API_VISUAL_STORAGE_DIRECTORY="$fixture_dir/storage"
           uv --directory apps/api run uvicorn revenueos.main:app --port 8000 --no-access-log \
-            >/tmp/revenueos-full-stack-api.log 2>&1 &
+            >"$fixture_dir/api.log" 2>&1 &
           api_pid=$!
-          trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+          worker_pid=
+          cleanup() {
+            if [[ -n "$worker_pid" ]]; then
+              kill "$worker_pid" 2>/dev/null || true
+              wait "$worker_pid" 2>/dev/null || true
+            fi
+            kill "$api_pid" 2>/dev/null || true
+            wait "$api_pid" 2>/dev/null || true
+            rm -rf -- "$fixture_dir"
+          }
+          trap cleanup EXIT
           for attempt in $(seq 1 30); do
             if curl --fail --silent http://localhost:8000/health/ready >/dev/null; then
               break
             fi
             if [ "$attempt" -eq 30 ]; then
-              cat /tmp/revenueos-full-stack-api.log
+              cat "$fixture_dir/api.log"
               exit 1
             fi
             sleep 1
           done
-          pnpm test:e2e:full-stack
+          uv --directory apps/api run revenueos-ai-worker >"$fixture_dir/worker.log" 2>&1 &
+          worker_pid=$!
+          if ! pnpm test:e2e:full-stack; then
+            tail -n 50 "$fixture_dir/worker.log"
+            exit 1
+          fi

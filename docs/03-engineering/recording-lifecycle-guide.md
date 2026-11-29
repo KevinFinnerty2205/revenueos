@@ -12,7 +12,8 @@ eligible failed upload sessions may return to `uploading` or `uploaded`.
 
 - `created` requires persisted consent and may start capture, accept an uploaded
   source, cancel or delete.
-- `recording` may stop into upload, fail, cancel or delete.
+- A live-audio session in `recording` can register, upload and verify bounded
+  chunks while capture continues. It may stop into upload, fail, cancel or delete.
 - `uploading` accepts/reconciles chunks. Finalisation moves to `uploaded` only after
   a contiguous verified manifest.
 - `uploaded` is the durable worker-ready state. It may be claimed once into

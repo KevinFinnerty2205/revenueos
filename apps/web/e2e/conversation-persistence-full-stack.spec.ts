@@ -7,10 +7,22 @@ import {
 import type {
   ConversationWorkspaceResponse,
   DeliveryPreferenceResponse,
+  Interaction,
   Meeting,
+  RecordingSession,
+  RecordingTranscription,
 } from "@revenueos/shared";
 
 const apiBaseUrl = process.env.FULL_STACK_API_URL ?? "http://localhost:8000";
+
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  },
+});
 
 async function createMeetingBackedConversation(
   request: APIRequestContext,
@@ -31,7 +43,7 @@ async function createMeetingBackedConversation(
 
 async function scrubWorkspaceAndDeleteMeeting(
   request: APIRequestContext,
-  meeting: Meeting,
+  meeting: Pick<Meeting, "id" | "interactionId">,
 ): Promise<void> {
   const workspaceUrl = `${apiBaseUrl}/api/v1/interactions/${meeting.interactionId}/personal-workspace`;
   const workspaceResponse = await request.get(workspaceUrl);
@@ -401,5 +413,225 @@ test("private-note search finds only conversation metadata through the real API 
     );
   } finally {
     if (meeting) await scrubWorkspaceAndDeleteMeeting(request, meeting);
+  }
+});
+
+test("an online conversation recording becomes a private and reviewable follow-up", async ({
+  browser,
+  page,
+  request,
+}) => {
+  test.setTimeout(90_000);
+  page.setDefaultTimeout(15_000);
+  const noticeUrl = `${apiBaseUrl}/api/v1/beta/data-notice`;
+  const notice = await request.get(noticeUrl);
+  expect(notice.ok()).toBeTruthy();
+  expect(await notice.json()).toMatchObject({
+    providerMode: "mock",
+    externalProcessingEnabled: false,
+  });
+  const acknowledged = await request.post(`${noticeUrl}/acknowledgements`, {
+    data: { acknowledged: true },
+  });
+  expect(acknowledged.ok()).toBeTruthy();
+
+  let conversation: Interaction | null = null;
+  let recording: RecordingSession | null = null;
+  let independentView: BrowserContext | null = null;
+  const originalNote = `Private reminder ${crypto.randomUUID()}.\nKeep this wording.`;
+  const title = `Synthetic online conversation ${crypto.randomUUID()}`;
+
+  try {
+    await page.goto("/conversations/new");
+    await page.getByLabel("Title", { exact: true }).fill(title);
+    await page.getByLabel("Conversation type").selectOption("online_meeting");
+    const created = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/v1/interactions" &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Add conversation" }).click();
+    const createdResponse = await created;
+    expect(createdResponse.status()).toBe(201);
+    conversation = (await createdResponse.json()) as Interaction;
+    expect(conversation).toMatchObject({
+      title,
+      interactionType: "online_meeting",
+      companyId: null,
+      opportunityId: null,
+    });
+    expect(conversation.meetingId).toBeTruthy();
+    const conversationUrl = `/conversations/${conversation.id}`;
+    const apiPath = `/api/v1/interactions/${conversation.id}`;
+    const workspaceUrl = `${apiBaseUrl}${apiPath}/personal-workspace`;
+
+    await expect(page).toHaveURL(new RegExp(`${conversationUrl}$`));
+    await page
+      .getByRole("button", { name: "Notes & capture", exact: true })
+      .click();
+    await page.getByLabel("Private live notes").fill(originalNote);
+    await page.getByRole("button", { name: "Save private notes" }).click();
+    await expect(
+      page.getByText("Private notes saved.", { exact: true }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Start meeting" }).click();
+    await page.getByRole("button", { name: "Capture meeting audio" }).click();
+    await page.getByRole("radio", { name: /Microphone only/ }).check();
+    await page
+      .getByRole("checkbox", { name: /I confirm participants/ })
+      .check();
+    const opened = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `${apiPath}/recordings` &&
+        response.request().method() === "POST",
+    );
+    await page
+      .getByRole("button", { name: "Start microphone capture" })
+      .click();
+    const openedResponse = await opened;
+    expect(openedResponse.status()).toBe(201);
+    recording = (await openedResponse.json()) as RecordingSession;
+    expect(recording).toMatchObject({
+      interactionId: conversation.id,
+      providerMode: "mock",
+      externalProcessing: false,
+    });
+    const recordingPath = `${apiPath}/recordings/${recording.id}`;
+    const transcriptUrl = `${apiBaseUrl}${recordingPath}/transcription`;
+
+    await expect(page.getByText(/\d+ secure chunks? uploaded/)).toBeVisible({
+      timeout: 15_000,
+    });
+    const duringCapture = await request.get(transcriptUrl);
+    expect(duringCapture.ok()).toBeTruthy();
+    expect(await duringCapture.json()).toMatchObject({
+      recordingId: recording.id,
+      transcriptVersionId: null,
+      completedAt: null,
+      text: null,
+    });
+
+    const stopped = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `${recordingPath}/stop` &&
+        response.request().method() === "POST",
+    );
+    const finalised = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === `${recordingPath}/finalize` &&
+        response.request().method() === "POST",
+    );
+    await page.getByRole("button", { name: "Stop and upload" }).click();
+    const [stoppedResponse, finalisedResponse] = await Promise.all([
+      stopped,
+      finalised,
+    ]);
+    expect(stoppedResponse.ok()).toBeTruthy();
+    expect(await stoppedResponse.json()).toMatchObject({
+      id: recording.id,
+      lifecycleStatus: "uploading",
+    });
+    expect(finalisedResponse.ok()).toBeTruthy();
+    const uploaded = (await finalisedResponse.json()) as RecordingSession;
+    expect(uploaded.totalBytes).toBeGreaterThan(0);
+    expect(uploaded.chunkCount).toBeGreaterThan(0);
+
+    await page.getByRole("button", { name: "End meeting" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Conversation ended" }),
+    ).toBeVisible();
+    await page.getByRole("button", { name: "Open Review & follow-up" }).click();
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(transcriptUrl);
+          if (!response.ok()) return `HTTP ${response.status()}`;
+          return ((await response.json()) as RecordingTranscription).status;
+        },
+        {
+          message: "the worker to finish batch transcription",
+          timeout: 20_000,
+        },
+      )
+      .toMatch(/^(completed|failed)$/);
+
+    const transcriptResponse = await request.get(transcriptUrl);
+    expect(transcriptResponse.ok()).toBeTruthy();
+    const transcript =
+      (await transcriptResponse.json()) as RecordingTranscription;
+    expect(transcript).toMatchObject({
+      recordingId: recording.id,
+      meetingId: conversation.meetingId,
+      status: "completed",
+      source: "recorded_audio",
+      text: "Mock customer interaction transcript captured for deterministic testing.",
+    });
+    expect(transcript.transcriptVersionId).toBeTruthy();
+
+    await expect
+      .poll(
+        async () => {
+          const response = await request.get(workspaceUrl);
+          if (!response.ok()) return `HTTP ${response.status()}`;
+          return ((await response.json()) as ConversationWorkspaceResponse)
+            .generationState;
+        },
+        { message: "the worker to prepare the private draft", timeout: 30_000 },
+      )
+      .toBe("ready");
+
+    await page.getByRole("button", { name: "Check status" }).click();
+    await expect(
+      page.getByText(/Your private draft for transcript version .* is ready/),
+    ).toBeVisible();
+    await expect(page.getByLabel("Your rough notes (original)")).toHaveValue(
+      originalNote,
+    );
+    const enhancedNotes = page.getByLabel("Enhanced conversation notes");
+    expect(await enhancedNotes.inputValue()).toContain(originalNote);
+    const followUp = page.getByLabel("Private follow-up draft");
+    const followUpText = await followUp.inputValue();
+    expect(followUpText).toContain("Mock customer interaction transcript");
+    expect(followUpText).not.toContain(originalNote.split("\n")[0]);
+    await expect(page.getByText("Review status: Needs review")).toBeVisible();
+    await page.getByRole("button", { name: "Mark reviewed" }).click();
+    await expect(page.getByText("Review status: Reviewed")).toBeVisible();
+
+    const reviewedResponse = await request.get(workspaceUrl);
+    expect(reviewedResponse.ok()).toBeTruthy();
+    expect(await reviewedResponse.json()).toMatchObject({
+      liveNotes: originalNote,
+      followUpReviewed: true,
+      generationState: "ready",
+      generationTranscriptVersion: transcript.version,
+      generationPersonalNotesState: "current",
+    });
+
+    independentView = await browser.newContext();
+    const reopened = await independentView.newPage();
+    await reopened.goto(`${conversationUrl}?view=review`);
+    await expect(reopened.getByText("Review status: Reviewed")).toBeVisible();
+    await expect(
+      reopened.getByLabel("Your rough notes (original)"),
+    ).toHaveValue(originalNote);
+  } finally {
+    await page.close();
+    if (independentView) await independentView.close();
+    if (recording) {
+      const deleted = await request.delete(
+        `${apiBaseUrl}/api/v1/interactions/${recording.interactionId}/recordings/${recording.id}`,
+      );
+      expect(deleted.ok()).toBeTruthy();
+      expect(await deleted.json()).toMatchObject({
+        id: recording.id,
+        deleted: true,
+      });
+    }
+    if (conversation?.meetingId) {
+      await scrubWorkspaceAndDeleteMeeting(request, {
+        id: conversation.meetingId,
+        interactionId: conversation.id,
+      });
+    }
   }
 });
