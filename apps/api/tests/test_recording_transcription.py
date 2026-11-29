@@ -416,6 +416,94 @@ def test_authorised_phone_recording_import_preserves_source_and_reuses_batch_tra
     assert transcription.json()["text"] == "Customer confirmed the next step."
 
 
+def test_live_recording_uploads_verified_chunks_before_stop_and_finalisation(
+    recording_client: TestClient,
+) -> None:
+    interaction = create_interaction(
+        recording_client, title="In-person live chunk upload", interaction_type="face_to_face_meeting"
+    )
+    interaction_id = str(interaction["id"])
+    interaction_path = f"/api/v1/interactions/{interaction_id}"
+    assert recording_client.post(f"{interaction_path}/start", json={}).status_code == 200
+    recording_id = str(_create_recording(recording_client, interaction_id)["id"])
+    recording_path = f"{interaction_path}/recordings/{recording_id}"
+    audio = b"\x1aE\xdf\xa3MOCK_TRANSCRIPT:First chunk while recording."
+    chunk_request = {
+        "sequenceNumber": 0,
+        "byteSize": len(audio),
+        "checksumSha256": hashlib.sha256(audio).hexdigest(),
+        "idempotencyKey": "chunk-before-start",
+    }
+    before_start = recording_client.post(f"{recording_path}/chunks", json=chunk_request)
+    assert before_start.status_code == 409, before_start.text
+    assert before_start.json()["code"] == "invalid_recording_state"
+
+    _start(recording_client, interaction_id, recording_id)
+    first = _upload_chunk(recording_client, interaction_id, recording_id, 0, audio)
+    assert first["uploadState"] == "verified"
+    assert first["checksumSha256"] == chunk_request["checksumSha256"]
+    assert recording_client.get(recording_path).json()["lifecycleStatus"] == "recording"
+    before_stop = _finalize(recording_client, interaction_id, recording_id, last_sequence_number=0)
+    assert isinstance(before_stop, Response)
+    assert before_stop.status_code == 409, before_stop.text
+    assert before_stop.json()["code"] == "invalid_recording_state"
+
+    _stop(recording_client, interaction_id, recording_id)
+    tail = _upload_chunk(recording_client, interaction_id, recording_id, 1, b"Final chunk after stop.")
+    assert tail["uploadState"] == "verified"
+    finalised = _finalize(recording_client, interaction_id, recording_id, last_sequence_number=1)
+    assert isinstance(finalised, Response)
+    assert finalised.status_code == 200, finalised.text
+    assert finalised.json()["lifecycleStatus"] == "uploaded"
+    assert finalised.json()["chunkCount"] == 2
+    assert finalised.json()["transcriptionStatus"] == "queued"
+
+    after_finalisation = recording_client.post(
+        f"{recording_path}/chunks",
+        json={**chunk_request, "sequenceNumber": 2, "idempotencyKey": "chunk-after-finalise"},
+    )
+    assert after_finalisation.status_code == 409, after_finalisation.text
+    assert after_finalisation.json()["code"] == "invalid_recording_state"
+    receipt = recording_client.post(
+        f"{recording_path}/chunks/{first['id']}/complete",
+        json={"checksumSha256": first["checksumSha256"], "idempotencyKey": "complete-0"},
+    )
+    assert receipt.status_code == 200, receipt.text
+    replayed = receipt.json()
+    assert datetime.fromisoformat(replayed["uploadedAt"]).replace(tzinfo=UTC) == datetime.fromisoformat(
+        str(first["uploadedAt"])
+    ).replace(tzinfo=UTC)
+    assert replayed == {**first, "uploadedAt": replayed["uploadedAt"]}
+
+
+def test_cancelled_live_recording_rejects_a_pending_chunk_write(recording_client: TestClient) -> None:
+    meeting = create_meeting(recording_client, title="Cancel recording with a pending chunk")
+    interaction_id = str(meeting["interactionId"])
+    recording_id = str(_create_recording(recording_client, interaction_id)["id"])
+    recording_path = f"/api/v1/interactions/{interaction_id}/recordings/{recording_id}"
+    _start(recording_client, interaction_id, recording_id)
+    audio = b"\x1aE\xdf\xa3Synthetic recording chunk."
+    checksum = hashlib.sha256(audio).hexdigest()
+    registered = recording_client.post(
+        f"{recording_path}/chunks",
+        json={"sequenceNumber": 0, "byteSize": len(audio), "checksumSha256": checksum, "idempotencyKey": "pending"},
+    )
+    assert registered.status_code == 201, registered.text
+    cancelled = recording_client.post(f"{recording_path}/cancel", json={"idempotencyKey": "cancel-before-chunk"})
+    assert cancelled.status_code == 200, cancelled.text
+
+    chunk = registered.json()
+    uploaded = recording_client.put(chunk["uploadUrl"], content=audio, headers={"Content-Type": "audio/webm"})
+    assert uploaded.status_code == 409, uploaded.text
+    assert uploaded.json()["code"] == "invalid_recording_state"
+    completed = recording_client.post(
+        f"{recording_path}/chunks/{chunk['id']}/complete",
+        json={"checksumSha256": checksum, "idempotencyKey": "complete-after-cancel"},
+    )
+    assert completed.status_code == 409, completed.text
+    assert completed.json()["code"] == "invalid_recording_state"
+
+
 def test_resumable_chunks_detect_gaps_tampering_and_duplicate_completion(
     recording_client: TestClient,
 ) -> None:

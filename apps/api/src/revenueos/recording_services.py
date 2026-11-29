@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from revenueos.audio_validation import UnsafeAudioError, validate_audio_header
 from revenueos.beta_services import BetaService
 from revenueos.config import Settings
+from revenueos.database import set_tenant_database_context
 from revenueos.errors import PublicAPIError
 from revenueos.live_intelligence_maintenance import delete_live_intelligence
 from revenueos.models import (
@@ -389,10 +390,10 @@ class RecordingService:
         self.beta.require_feature("recordingCapture")
         recording = await self._require_recording(interaction_id, recording_id, for_update=True, mutate=True)
         self._ensure_session_active(recording)
-        if recording.lifecycle_status != "uploading":
+        if not self._accepts_chunk_uploads(recording):
             raise PublicAPIError(
                 "invalid_recording_state",
-                "Recording chunks can be registered only while uploading.",
+                "Recording chunks can be registered only during live recording or while uploading.",
                 409,
             )
         if request.sequence_number >= self.settings.private_beta_max_recording_chunks:
@@ -457,20 +458,21 @@ class RecordingService:
         content_type: str | None,
     ) -> None:
         self.beta.require_feature("recordingCapture")
-        recording = await self._require_recording(interaction_id, recording_id, mutate=True)
+        recording = await self._require_recording(interaction_id, recording_id, for_update=True, mutate=True)
         self._ensure_session_active(recording)
+        accepts_uploads = self._accepts_chunk_uploads(recording)
         chunk = await self.repository.get_chunk(
             self.tenant.organisation_id,
             recording_id,
             chunk_id,
-            for_update=True,
+            for_update=accepts_uploads,
         )
         if chunk is None:
             raise PublicAPIError("recording_chunk_not_found", "The requested recording chunk was not found.", 404)
-        if recording.lifecycle_status != "uploading":
+        if not accepts_uploads:
             raise PublicAPIError(
                 "invalid_recording_state",
-                "Recording bytes can be uploaded only while the session is uploading.",
+                "Recording bytes can be uploaded only during live recording or while uploading.",
                 409,
             )
         if not self.grants.verify(
@@ -512,20 +514,22 @@ class RecordingService:
         request: RecordingChunkCompleteRequest,
     ) -> RecordingChunkResponse:
         self.beta.require_feature("recordingCapture")
-        recording = await self._require_recording(interaction_id, recording_id, mutate=True)
+        recording = await self._require_recording(interaction_id, recording_id, for_update=True, mutate=True)
         self._ensure_session_active(recording)
+        accepts_uploads = self._accepts_chunk_uploads(recording)
+        # A replay of a verified receipt after the write window is read-only.
         chunk = await self.repository.get_chunk(
             self.tenant.organisation_id,
             recording_id,
             chunk_id,
-            for_update=True,
+            for_update=accepts_uploads,
         )
         if chunk is None:
             raise PublicAPIError("recording_chunk_not_found", "The requested recording chunk was not found.", 404)
-        if recording.lifecycle_status != "uploading" and chunk.upload_state != "verified":
+        if not accepts_uploads and chunk.upload_state != "verified":
             raise PublicAPIError(
                 "invalid_recording_state",
-                "Recording chunks can be completed only while the session is uploading.",
+                "Recording chunks can be completed only during live recording or while uploading.",
                 409,
             )
         if request.checksum_sha256 != chunk.checksum_sha256:
@@ -797,6 +801,7 @@ class RecordingService:
                 recording.id,
             )
 
+        await set_tenant_database_context(self.session, self.tenant.organisation_id)
         chunks = await self.repository.list_chunks(self.tenant.organisation_id, recording_id, for_update=True)
         retry_required = False
         for chunk in chunks:
@@ -874,6 +879,12 @@ class RecordingService:
         self._event(event_type, recording.id, {})
         await self._commit("The recording control event could not be saved.", refresh=recording)
         return self._response(recording)
+
+    @staticmethod
+    def _accepts_chunk_uploads(recording: RecordingSession) -> bool:
+        return recording.lifecycle_status == "uploading" or (
+            recording.recording_type == "live_audio_recording" and recording.lifecycle_status == "recording"
+        )
 
     @staticmethod
     def _ensure_session_active(recording: RecordingSession) -> None:
@@ -1066,9 +1077,10 @@ class RecordingService:
 
     async def _commit(self, message: str, *, refresh: object | None = None) -> None:
         try:
-            await self.session.commit()
             if refresh is not None:
+                await self.session.flush()
                 await self.session.refresh(refresh)
+            await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
             raise PublicAPIError("persistence_conflict", message, 409) from exc

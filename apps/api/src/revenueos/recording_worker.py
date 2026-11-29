@@ -481,6 +481,9 @@ class RecordingWorkerService:
                     )
                 )
             session.add_all((transcript_evidence, version))
+            # The version already refers to the recording. Persist it before setting
+            # the recording's reference back to the version in this transaction.
+            await session.flush()
             session.add_all(
                 TranscriptSegment(
                     id=uuid.uuid4(),

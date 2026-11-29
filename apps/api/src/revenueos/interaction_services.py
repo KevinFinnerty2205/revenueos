@@ -440,7 +440,7 @@ class InteractionService:
                         ],
                     )
                 )
-        await self._commit(interaction)
+        saved = await self._commit_interaction(interaction)
         logger.info(
             "phone_call_created" if interaction.interaction_type == "phone_call" else "interaction_created",
             extra={
@@ -452,7 +452,7 @@ class InteractionService:
                 "call_outcome": interaction.call_outcome,
             },
         )
-        return await self.get_interaction(interaction.id)
+        return saved
 
     async def update_interaction(self, interaction_id: UUID, request: InteractionUpdate) -> InteractionRecord:
         record = await self._get_for_update(interaction_id)
@@ -666,13 +666,13 @@ class InteractionService:
                 )
             finally:
                 await set_private_user_database_context(self.session, self.tenant.user_id)
-        await self._commit(interaction)
+        saved = await self._commit_interaction(interaction)
         if retire_progressive_sessions and self.progressive_runtime is not None:
             await self.progressive_runtime.retire_interaction_sessions(
                 self.tenant.organisation_id,
                 interaction.id,
             )
-        return await self.get_interaction(interaction.id)
+        return saved
 
     async def complete_interaction(
         self,
@@ -733,7 +733,7 @@ class InteractionService:
                 ],
             )
         )
-        await self._commit(interaction)
+        saved = await self._commit_interaction(interaction)
         logger.info(
             "call_completed" if interaction.interaction_type == "phone_call" else "interaction_completed",
             extra={
@@ -743,7 +743,7 @@ class InteractionService:
                 "call_outcome": interaction.call_outcome,
             },
         )
-        return await self.get_interaction(interaction.id)
+        return saved
 
     async def start_interaction(
         self,
@@ -777,7 +777,7 @@ class InteractionService:
                 ["actual_start_at", "lifecycle_status"],
             )
         )
-        await self._commit(interaction)
+        saved = await self._commit_interaction(interaction)
         logger.info(
             "call_started" if interaction.interaction_type == "phone_call" else "interaction_started",
             extra={
@@ -786,7 +786,7 @@ class InteractionService:
                 "interaction_type": interaction.interaction_type,
             },
         )
-        return await self.get_interaction(interaction.id)
+        return saved
 
     async def _get_for_update(self, interaction_id: UUID) -> InteractionRecord:
         record = await self.repository.get_interaction(
@@ -998,14 +998,17 @@ class InteractionService:
             await self.session.rollback()
             raise PublicAPIError("conflict", "The interaction conflicts with related data.", 409) from exc
 
-    async def _commit(self, interaction: Interaction) -> None:
+    async def _commit_interaction(self, interaction: Interaction) -> InteractionRecord:
         try:
             await self.session.flush()
             await self.session.refresh(interaction)
+            # Read while the transaction-local tenant context still applies.
+            saved = await self.get_interaction(interaction.id)
             await self.session.commit()
         except IntegrityError as exc:
             await self.session.rollback()
             raise PublicAPIError("conflict", "The interaction conflicts with related data.", 409) from exc
+        return saved
 
     @staticmethod
     def _create_fields() -> list[str]:
