@@ -14,6 +14,10 @@ import {
   RecordingFoundation,
   selectSupportedRecordingMimeType,
 } from "@/components/recording-foundation";
+import type {
+  ProgressiveTranscriptEvent,
+  StartProgressiveTranscriptionCaptureOptions,
+} from "@/lib/progressive-transcription-capture";
 
 const startProgressiveTranscriptionCaptureMock = vi.hoisted(() => vi.fn());
 
@@ -1757,7 +1761,7 @@ describe("RecordingFoundation", () => {
     expect(microphone).toHaveBeenCalledTimes(1);
   });
 
-  it("prepares progressive capture before synchronously arming it with the batch recorder", async () => {
+  it("prepares before arming the batch recorder and announces only the first completed turn", async () => {
     installSupportedBrowser(() => Promise.resolve(microphoneStream()));
     const lifecycle: string[] = [];
     const resumeProgressiveCapture = vi.fn(() => {
@@ -1780,7 +1784,14 @@ describe("RecordingFoundation", () => {
         });
       };
     });
-    startProgressiveTranscriptionCaptureMock.mockReturnValue(preparation);
+    let publish: StartProgressiveTranscriptionCaptureOptions["onEvents"];
+    startProgressiveTranscriptionCaptureMock.mockImplementation(
+      (options: StartProgressiveTranscriptionCaptureOptions) => {
+        publish = options.onEvents;
+        return preparation;
+      },
+    );
+    const onProgressiveSourceReady = vi.fn();
     FakeMediaRecorder.onStart = () => {
       lifecycle.push("batch_armed");
     };
@@ -1816,6 +1827,7 @@ describe("RecordingFoundation", () => {
         interactionId="interaction-1"
         interactionType="face_to_face_meeting"
         lifecycleStatus="in_progress"
+        onProgressiveSourceReady={onProgressiveSourceReady}
       />,
     );
     fireEvent.click(await screen.findByRole("checkbox"));
@@ -1840,6 +1852,51 @@ describe("RecordingFoundation", () => {
       "progressive_armed",
       "batch_armed",
     ]);
+
+    const firstTurn: ProgressiveTranscriptEvent = {
+      eventId: "partial-turn-1",
+      streamId: "synthetic-stream",
+      providerName: "local-fixture",
+      itemId: "first-turn",
+      sourceAudioSequence: 0,
+      itemIndex: 0,
+      revision: 1,
+      kind: "partial",
+      text: "Synthetic",
+      startMs: 0,
+      endMs: 1_000,
+      speakerLabel: null,
+    };
+    act(() => publish?.([firstTurn]));
+    expect(onProgressiveSourceReady).not.toHaveBeenCalled();
+    act(() => {
+      publish?.([
+        {
+          ...firstTurn,
+          eventId: "final-turn-1",
+          kind: "final",
+          revision: 2,
+          text: "Synthetic turn.",
+        },
+      ]);
+    });
+    act(() => {
+      publish?.([
+        {
+          ...firstTurn,
+          eventId: "final-turn-2",
+          itemId: "second-turn",
+          sourceAudioSequence: 1,
+          kind: "final",
+          text: "Another synthetic turn.",
+          startMs: 1_000,
+          endMs: 2_000,
+        },
+      ]);
+    });
+    expect(onProgressiveSourceReady).toHaveBeenCalledExactlyOnceWith(
+      "recording-1",
+    );
   });
 
   it("starts batch recording with a notice when progressive preparation fails", async () => {

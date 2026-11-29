@@ -38,6 +38,7 @@ interface LiveInteractionIntelligenceProps {
   organisationId: string;
   interactionInProgress?: boolean;
   interactionCompleted?: boolean;
+  progressiveSourceRecordingId?: string;
 }
 
 interface LiveCommand {
@@ -78,6 +79,7 @@ function LiveInteractionIntelligenceSession({
   organisationId,
   interactionInProgress = false,
   interactionCompleted = false,
+  progressiveSourceRecordingId,
 }: LiveInteractionIntelligenceProps) {
   const [live, setLive] = useState<LiveIntelligenceResponse | null>(null);
   const [expanded, setExpanded] = useState(true);
@@ -88,9 +90,13 @@ function LiveInteractionIntelligenceSession({
   const sessionActive = useRef(false);
   const requestEpoch = useRef(0);
   const lifecycleEpoch = useRef(0);
-  const commandPending = useRef(false);
+  const loadEpoch = useRef(0);
+  const pendingCommandPhase = useRef<number | null>(null);
   const processingRef = useRef(false);
   const basePath = `/api/v1/interactions/${encodeURIComponent(interactionId)}/live-intelligence`;
+  const sourceToCheck = interactionInProgress
+    ? progressiveSourceRecordingId
+    : undefined;
 
   const acceptLive = useCallback((response: LiveIntelligenceResponse) => {
     latestLive.current = response;
@@ -118,11 +124,25 @@ function LiveInteractionIntelligenceSession({
     [interactionCompleted, interactionInProgress],
   );
 
+  useLayoutEffect(
+    () => () => {
+      loadEpoch.current += 1;
+    },
+    [interactionCompleted, retryKey, sourceToCheck],
+  );
+
   useEffect(() => {
     const controller = new AbortController();
     const epoch = requestEpoch.current;
-    const expectedSessionId = latestLive.current?.sessionId ?? undefined;
-    const loadIsCurrent = () => !controller.signal.aborted && isCurrent(epoch);
+    const load = loadEpoch.current;
+    const previousLive = latestLive.current;
+    const expectedSessionId = previousLive?.sessionId ?? undefined;
+    const loadIsCurrent = () =>
+      !controller.signal.aborted &&
+      isCurrent(epoch) &&
+      load === loadEpoch.current &&
+      previousLive === latestLive.current &&
+      pendingCommandPhase.current !== lifecycleEpoch.current;
     void apiRequest<unknown>(basePath, { signal: controller.signal })
       .then((payload) => {
         if (!loadIsCurrent()) return;
@@ -153,6 +173,7 @@ function LiveInteractionIntelligenceSession({
     isCurrent,
     organisationId,
     retryKey,
+    sourceToCheck,
   ]);
 
   const sessionId = canProcess(live) ? live?.sessionId : null;
@@ -165,7 +186,7 @@ function LiveInteractionIntelligenceSession({
       if (
         !sessionActive.current ||
         phase !== lifecycleEpoch.current ||
-        commandPending.current ||
+        pendingCommandPhase.current !== null ||
         processingRef.current ||
         !canProcess(latestLive.current) ||
         latestLive.current?.sessionId !== sessionId
@@ -216,10 +237,10 @@ function LiveInteractionIntelligenceSession({
   ]);
 
   async function mutate(command: LiveCommand) {
-    if (commandPending.current) return;
-    commandPending.current = true;
+    if (pendingCommandPhase.current !== null) return;
     const epoch = ++requestEpoch.current;
     const phase = lifecycleEpoch.current;
+    pendingCommandPhase.current = phase;
     const commandIsCurrent = () =>
       isCurrent(epoch) && phase === lifecycleEpoch.current;
     const expectedSessionId = latestLive.current?.sessionId ?? undefined;
@@ -250,7 +271,7 @@ function LiveInteractionIntelligenceSession({
         setError({ message: safeError(requestError, command.failure) });
       }
     } finally {
-      commandPending.current = false;
+      pendingCommandPhase.current = null;
       if (isCurrent(epoch)) setWorking(false);
     }
   }

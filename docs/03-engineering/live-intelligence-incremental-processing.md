@@ -40,6 +40,12 @@ once a live session is established. It validates the bounded signal and progress
 payload before showing it. An invalid response leaves the last verified live
 state visible and gives the user a way to retry a failed load.
 
+While recording, the first nonblank final turn accepted by progressive
+transcription refreshes Live Intelligence availability in the same conversation.
+Partial turns do not trigger a refresh. The browser passes only the verified
+recording identifier between controls, and the server still checks the source
+and the current conversation before offering explicit enablement.
+
 Explicit actions take precedence over polling. The browser discards older
 responses after an enable, disable, dismiss or reconciliation action begins and
 stops polling when the Interaction ends. A dismissal must be confirmed for the

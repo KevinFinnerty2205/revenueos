@@ -1,4 +1,14 @@
 import { expect, test } from "@playwright/test";
+import type { RecordingSession } from "@revenueos/shared";
+
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+    ],
+  },
+});
 
 const interactionId = "interaction-live";
 const stoppedLiveMessage =
@@ -134,6 +144,31 @@ function liveResponse(
   };
 }
 
+function emptyWorkspace() {
+  return {
+    exists: false,
+    interactionId,
+    organisationId: plannedInteraction.organisationId,
+    ownerUserId: plannedInteraction.createdByUserId,
+    lockVersion: 0,
+    liveNotes: null,
+    enhancedNotes: null,
+    followUpDraft: null,
+    followUpReviewed: false,
+    generationFingerprint: null,
+    generationState: "not_started",
+    generationId: null,
+    generationTranscriptVersion: null,
+    generationPersonalNotesState: "not_included",
+    generationFailureCode: null,
+    generationRetryAvailable: false,
+    generationUpdateAvailable: false,
+    generationCompletedAt: null,
+    importedFromBrowserAt: null,
+    updatedAt: null,
+  };
+}
+
 test("optional Live Companion progresses and reconciles without exposing raw source data", async ({
   page,
 }) => {
@@ -180,30 +215,7 @@ test("optional Live Companion progresses and reconciles without exposing raw sou
         return;
       }
       if (path.endsWith("/personal-workspace")) {
-        await route.fulfill({
-          json: {
-            exists: false,
-            interactionId,
-            organisationId: plannedInteraction.organisationId,
-            ownerUserId: plannedInteraction.createdByUserId,
-            lockVersion: 0,
-            liveNotes: null,
-            enhancedNotes: null,
-            followUpDraft: null,
-            followUpReviewed: false,
-            generationFingerprint: null,
-            generationState: "not_started",
-            generationId: null,
-            generationTranscriptVersion: null,
-            generationPersonalNotesState: "not_included",
-            generationFailureCode: null,
-            generationRetryAvailable: false,
-            generationUpdateAvailable: false,
-            generationCompletedAt: null,
-            importedFromBrowserAt: null,
-            updatedAt: null,
-          },
-        });
+        await route.fulfill({ json: emptyWorkspace() });
         return;
       }
       if (path.endsWith("/companion/markers")) {
@@ -386,6 +398,203 @@ test("optional Live Companion progresses and reconciles without exposing raw sou
   await expect(
     page.getByText("1 confirmed · 0 revised · 1 unsupported · 0 unresolved"),
   ).toBeVisible();
+});
+
+test("offers explicit enablement after the first final transcript turn", async ({
+  page,
+}) => {
+  const prefix = `/api/v1/interactions/${interactionId}`;
+  const recordingId = "recording-live-source";
+  const sessionId = "progressive-live-source";
+  const startedAt = plannedInteraction.scheduledStartAt;
+  const recording: RecordingSession = {
+    id: recordingId,
+    interactionId,
+    captureSessionId: "capture-live-source",
+    recordingType: "live_audio_recording",
+    recordingSource: null,
+    lifecycleStatus: "created",
+    consentState: "acknowledged",
+    startedAt: null,
+    stoppedAt: null,
+    durationSeconds: null,
+    expectedMimeType: "audio/webm",
+    finalMimeType: null,
+    totalBytes: 0,
+    chunkCount: 0,
+    uploadCompletedAt: null,
+    transcriptionStatus: "disabled",
+    transcriptionAttempts: 0,
+    failureCode: null,
+    autoIntelligenceStatus: "disabled",
+    sessionExpiresAt: "2099-11-18T03:00:00Z",
+    providerMode: "mock",
+    externalProcessing: false,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+  };
+  let interactionStarted = false;
+  let nextAudioSequence = 0;
+  let releaseFinal = false;
+  let sourceAvailable = false;
+  let liveStarts = 0;
+
+  await page.route("http://localhost:8000/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (path === "/api/v1/me") {
+      return route.fulfill({
+        json: {
+          organisation: { id: plannedInteraction.organisationId },
+          user: { id: plannedInteraction.createdByUserId },
+        },
+      });
+    }
+    if (path === "/api/v1/beta/capabilities") {
+      return route.fulfill({
+        json: {
+          featureFlags: {
+            aiCompanion: true,
+            recordingCapture: true,
+            progressiveTranscription: true,
+            liveInteractionIntelligence: true,
+          },
+          noticeVersion: 1,
+          maxTranscriptCharacters: 200000,
+        },
+      });
+    }
+    if (path === `${prefix}/personal-workspace`) {
+      return route.fulfill({ json: emptyWorkspace() });
+    }
+    if (path === `${prefix}/companion/brief`) {
+      return route.fulfill({ json: completedBrief() });
+    }
+    if (path === `${prefix}/companion/markers`) {
+      return route.fulfill({ json: [] });
+    }
+    if (path === `${prefix}/recordings`) {
+      return request.method() === "POST"
+        ? route.fulfill({ status: 201, json: recording })
+        : route.fulfill({ json: [] });
+    }
+    if (path === `${prefix}/recordings/${recordingId}/start`) {
+      return route.fulfill({
+        json: { ...recording, lifecycleStatus: "recording", startedAt },
+      });
+    }
+    if (path === `${prefix}/recordings/${recordingId}/cancel`) {
+      return route.fulfill({
+        json: { ...recording, lifecycleStatus: "cancelled", startedAt },
+      });
+    }
+    if (path.startsWith(`${prefix}/progressive-transcription/sessions`)) {
+      if (path.endsWith("/audio")) {
+        const { sequenceNumber } = request.postDataJSON() as {
+          sequenceNumber: number;
+        };
+        nextAudioSequence = sequenceNumber + 1;
+      }
+      const audioReceived = nextAudioSequence > 0;
+      sourceAvailable = audioReceived && releaseFinal;
+      return route.fulfill({
+        json: {
+          sessionId,
+          interactionId,
+          recordingSessionId: recordingId,
+          lifecycle: path.endsWith("/cancel") ? "cancelled" : "capturing",
+          nextAudioSequence,
+          events: audioReceived
+            ? [
+                {
+                  eventId: sourceAvailable ? "final-turn" : "partial-turn",
+                  streamId: sessionId,
+                  providerName: "synthetic-fixture",
+                  itemId: "turn",
+                  sourceAudioSequence: 0,
+                  itemIndex: 0,
+                  revision: sourceAvailable ? 2 : 1,
+                  kind: sourceAvailable ? "final" : "partial",
+                  text: sourceAvailable ? "First final turn." : "Partial turn",
+                  startMs: 0,
+                  endMs: 4_000,
+                  speakerLabel: null,
+                },
+              ]
+            : [],
+        },
+      });
+    }
+    if (path === `${prefix}/live-intelligence`) {
+      return route.fulfill({
+        json: sourceAvailable
+          ? liveResponse("available")
+          : {
+              ...liveResponse("available"),
+              availability: "unavailable",
+              state: "unavailable",
+              sourceKind: null,
+              safeMessage: "Waiting for an authorised progressive source.",
+            },
+      });
+    }
+    if (path === `${prefix}/live-intelligence/start`) {
+      liveStarts += 1;
+      return route.fulfill({ json: liveResponse("active") });
+    }
+    if (path === `${prefix}/start`) interactionStarted = true;
+    if (path === prefix || path === `${prefix}/start`) {
+      return route.fulfill({
+        json: interactionStarted
+          ? {
+              ...plannedInteraction,
+              lifecycleStatus: "in_progress",
+              actualStartAt: startedAt,
+            }
+          : plannedInteraction,
+      });
+    }
+    return route.fulfill({ status: 404, json: {} });
+  });
+
+  await page.goto(`/conversations/${interactionId}/workspace`);
+  const unavailable = page.getByRole("heading", {
+    name: "Live Intelligence unavailable",
+  });
+  await expect(unavailable).toBeVisible();
+  await page.getByRole("button", { name: "Start interaction" }).click();
+  await page.getByRole("button", { name: "Record interaction" }).click();
+  await page.getByRole("checkbox", { name: /I confirm participants/ }).check();
+  await page.getByRole("button", { name: "Start recording" }).click();
+  await expect(page.getByText("Partial turn", { exact: true })).toBeVisible({
+    timeout: 12_000,
+  });
+  await expect(unavailable).toBeVisible();
+  const enable = page.getByRole("button", {
+    name: "Enable Live Intelligence",
+  });
+  await expect(enable).toHaveCount(0);
+
+  releaseFinal = true;
+  await expect(
+    page.getByText("First final turn.", { exact: true }),
+  ).toBeVisible();
+  await expect(enable).toBeVisible();
+  expect(liveStarts).toBe(0);
+
+  if (process.env.CAPTURE_LIVE_SOURCE_HANDOFF_SCREENSHOT === "1") {
+    await page
+      .getByRole("region", { name: "Live Intelligence is available" })
+      .screenshot({
+        path: "../../docs/07-sprints/assets/live-intelligence-first-source.png",
+      });
+  }
+
+  await enable.click();
+  await expect(
+    page.getByRole("region", { name: "Live Companion" }),
+  ).toBeVisible();
+  expect(liveStarts).toBe(1);
 });
 
 function completedBrief() {
