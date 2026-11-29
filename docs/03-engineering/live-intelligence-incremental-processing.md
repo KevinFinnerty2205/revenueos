@@ -58,6 +58,11 @@ the old provisional panel. An action that reports a missing session or source
 triggers verification. The usual session checks still apply to action and
 processing responses.
 
+PostgreSQL applies the authenticated organisation to each transaction. The
+progressive start reapplies it after saving the provider quota, then checks
+recording authority again before opening the transport. Live Intelligence
+reapplies the same context when reading back a committed action.
+
 This implementation uses bounded synchronous work from the polling request. It does
 not introduce WebSockets, a broker, Redis, Celery or another worker. A future
 external provider would need separately approved timeout, unknown-outcome and claim
