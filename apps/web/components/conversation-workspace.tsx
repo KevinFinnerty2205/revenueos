@@ -84,6 +84,7 @@ function ConversationWorkspaceSession({
   const [view, setView] = useState<ConversationView>(initialView ?? "prepare");
   const [opened, setOpened] = useState<Set<ConversationView>>(new Set());
   const [briefRefreshKey, setBriefRefreshKey] = useState(0);
+  const [recordingReviewVisit, setRecordingReviewVisit] = useState(0);
   const [retryKey, setRetryKey] = useState(0);
   const [interactionWarning, setInteractionWarning] = useState<string | null>(
     null,
@@ -162,6 +163,9 @@ function ConversationWorkspaceSession({
   }, [initialView, interactionId, organisationId, retryKey]);
 
   function select(next: ConversationView) {
+    if (next === "review" && view !== "review") {
+      setRecordingReviewVisit((current) => current + 1);
+    }
     setView(next);
     setOpened((current) => new Set([...current, next]));
     const url = new URL(window.location.href);
@@ -311,6 +315,7 @@ function ConversationWorkspaceSession({
             interactionId={interaction.id}
             initialInteraction={interaction}
             reviewOnly
+            recordingReviewVisit={recordingReviewVisit}
             onOpenCapture={() => select("capture")}
           />
         </div>
