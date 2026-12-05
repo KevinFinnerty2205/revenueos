@@ -62,7 +62,15 @@ Use the first only for `API_BACKUP_ENCRYPTION_KEY`, the second for `API_CONNECTO
 Do none of this until the owner approves the current cost table and payment method.
 
 1. Create a DigitalOcean project/team with account MFA and minimum roles. Create App Platform, a two-node highly available managed PostgreSQL 16 cluster and private Spaces resources in Sydney. A single-node database is not approved for paid/customer-data production.
-2. Create separate migration/admin and runtime database roles. Runtime must be `NOSUPERUSER NOBYPASSRLS`; grant only database connect, schema use, table DML, sequence use and required application functions. The operator-only migration role owns the bounded `SECURITY DEFINER` worker-discovery functions and must have `BYPASSRLS` so those functions can return opaque organisation or user identifiers across forced-RLS queue rows; revoke `PUBLIC` execution and grant execution only to runtime and migration. The required discovery functions are `revenueos_ai_worker_eligible_organisations(timestamptz, integer)`, `revenueos_knowledge_worker_eligible_organisations(integer)`, `revenueos_post_conversation_draft_worker_scopes(integer)` and `revenueos_briefing_worker_eligible_owners(timestamptz, integer)`. Never grant the migration role's RLS authority to the API/worker runtime. PRE_DEPLOY automatically verifies each function's owner, definition, effective runtime execution and `PUBLIC` denial immediately after migration, and rejects runtime membership in any `SUPERUSER` or `BYPASSRLS` role; the broader production preflight independently verifies the runtime connection. Restrict the cluster to the app plus controlled operator access. Use `verify_full_custom_ca` with DigitalOcean's provider CA for runtime, migration and backup connections; `require` encryption without hostname/certificate verification is insufficient.
+2. Create separate migration/admin and runtime database roles. Runtime must be `NOSUPERUSER NOBYPASSRLS` with database connect, schema use, table DML, sequence use and required application functions. The operator-only migration role owns the bounded `SECURITY DEFINER` worker-discovery functions and must have `BYPASSRLS` so those functions can return opaque queue identifiers across forced-RLS rows. Allow execution only to the function owner and named runtime. PRE_DEPLOY verifies each function's owner, definition, effective runtime execution and `PUBLIC` denial immediately after migration. It also rejects runtime membership in any `SUPERUSER` or `BYPASSRLS` role. The production preflight verifies the runtime connection. Restrict access to the app and controlled operator sessions. Use `verify_full_custom_ca` with DigitalOcean's provider CA for runtime, migration and backup connections.
+
+   The required discovery functions are:
+
+   - `public.revenueos_ai_worker_eligible_organisations(timestamptz, integer)`
+   - `public.revenueos_knowledge_worker_eligible_organisations(integer)`
+   - `public.revenueos_post_conversation_draft_worker_scopes(integer)`
+   - `public.revenueos_briefing_worker_eligible_owners(timestamptz, integer)`
+   - `public.revenueos_recording_worker_eligible_organisations(integer)`
 3. Create bucket credentials scoped as narrowly as DigitalOcean supports. Block public access and CDN publication. Object keys/metadata must not contain customer names, emails or sensitive labels.
 4. Enter secret values from the template in the control plane. Keep web, API/worker, migration and backup credentials separated; the web must never receive database/provider keys.
 5. Configure platform alerts for deployment/domain failure, component restarts, CPU/memory, database health/storage/connection count and failed scheduled jobs. Route to Kevin's controlled operations destination.
@@ -220,14 +228,14 @@ Stripe-hosted Checkout/portal surfaces; Oryntela does not claim PCI certificatio
 Before every release:
 
 1. Record commit SHA, migration head, operator/change reference and rollback release. Confirm required CI and secret/dependency audits pass.
-2. Confirm a recent recoverable database backup and last restore result. If a migration is not backwards-compatible with the last app release, stop worker claims and schedule downtime. For the first release with `0079_recording_claim_expiry`, stop the previous worker before starting the new one. Its unfinished recordings can then be claimed safely. Check that the named runtime role has a direct `EXECUTE` grant on `public.revenueos_recording_worker_eligible_organisations(integer)` before PRE_DEPLOY. The migration removes access through `PUBLIC`.
+2. Confirm a recent recoverable database backup and the last restore result. For the first release with `0079_recording_claim_expiry`, schedule a paused window. Stop recording capture and the previous worker before PRE_DEPLOY. Confirm the discovery function is owned by the migration principal. Inspect its named grant for `revenueos_runtime` before PRE_DEPLOY. If that grant is absent, the function owner applies `GRANT EXECUTE ON FUNCTION public.revenueos_recording_worker_eligible_organisations(integer) TO revenueos_runtime` within the approved change. Migration `0079` keeps the owner and named grants and revokes access through `PUBLIC`.
 3. Run `alembic current` and verify the source state. Never edit `alembic_version` manually.
 4. Let PRE_DEPLOY run once using the migration credential. App Platform must use the explicit shell wrapper `/bin/sh -c 'alembic upgrade head && revenueos-operations deployment-database-preflight --runtime-role revenueos_runtime'`; a bare `&&` run command is passed to Alembic as an argument instead of chaining the audit. The second command uses only the migration connection and the non-secret expected role name; it never receives the runtime password.
 5. Verify `alembic current` matches the migration head recorded for the candidate. Run `alembic check` and the broader `revenueos-operations production-preflight` from the release image. Require `terms_acceptance_release=pass`. Before real customer data, also require `paid_customer_resilience_gate=pass`, backed by a fresh capacity/resilience review and explicit owner approval of the resulting production cost. A draft release or the downsized pre-launch profile must keep the overall result blocked.
 6. Deploy the API and require `/health/live` = 200 and `/health/ready` = 200 before traffic. Start the exact same release's single worker and require its private liveness probe. Deploy web and require `/health/ready` = 200.
 7. Run the synthetic smoke matrix below. Inspect safe error rate/restarts and queue summaries before marking the release healthy.
 
-If migration or the automatic authority audit fails, keep the current live release in service, preserve the database and backup, and inspect the exact safe Alembic/database failure with the migration role. Do not bypass the audit by granting `PUBLIC`, adding `SUPERUSER`/`BYPASSRLS`, changing role membership or disabling the gate. In a reviewed transaction, repair only the exact defect: restore the required function owner, `SECURITY DEFINER`, fixed search path or runtime `EXECUTE`; revoke `PUBLIC` execution or privileged runtime membership; or remove direct runtime elevation. Then rerun PRE_DEPLOY. Prefer a forward fix or application rollback on a forward-compatible schema. A schema downgrade requires the specific migration's documented data-loss review, explicit owner approval and a verified backup.
+If migration fails before the schema advances, confirm the deployed head before restoring the previous release. If `0079` commits and the authority audit fails, keep the release paused. The previous API expects exactly `0078` and can fail readiness on `0079` even before cutover. Preserve the database and backup, diagnose the failing check with the migration role, repair the specific grant or function definition in a reviewed transaction, then rerun PRE_DEPLOY from the `0079` release. Require the same named runtime login, fixed search path and `PUBLIC` denial. A schema downgrade requires the specific migration's documented data-loss review, explicit owner approval and a verified backup.
 
 ## 5. Backup, restore and objectives
 
@@ -382,6 +390,20 @@ Use a dedicated synthetic Clerk organisation/admin/member and clearly synthetic 
 | Microsoft/Google/HubSpot/Salesforce | UI says activation pending; connection attempts fail closed while disabled                                                                                                       | run provider sandbox smoke only after owner credentials/consent |
 | Recovery                            | backup, disposable restore, head/invariants/RLS/object reconciliation, target destruction                                                                                        | synthetic local now; named cloud required pre-customer          |
 
+The disposable PostgreSQL 16 pilot on `22ccfb9` verified that the restricted worker
+recovers an expired attempt and produces one final transcript and one owner-private
+follow-up while keeping the original minute reservation. It confirmed that the
+missing-grant audit blocks, that a withdrawn transcript is unavailable during
+storage cleanup and that saved audio reports failure when transcription cannot
+start. PostgreSQL refused a downgrade with a legacy in-progress recording and
+allowed a drained downgrade and re-upgrade while retaining `PUBLIC` denial. Record
+this evidence separately from any target smoke. For an approved synthetic recording smoke in
+the target environment, verify one authorised upload, a stopped and finalised
+recording, its final transcript, the private follow-up and fixture cleanup. Use
+deterministic providers with outbound features disabled where the approved test
+environment permits. Induce expired claims and storage failures only in the
+disposable test environment.
+
 ## 10. Support and lifecycle operations
 
 - Trial: first obtain the customer's organisation-admin acceptance through the authenticated UI; support cannot provide it. Then inspect commercial state and run `commercial-start-trial` with current lock version, bounded reason/operator and printed exact confirmation. It never creates a card or automatic conversion.
@@ -393,6 +415,14 @@ Use a dedicated synthetic Clerk organisation/admin/member and clearly synthetic 
 - Billing: compare Oryntela subscription/invoice event state with Stripe IDs and verified events; reconcile through supported service paths. Live billing stays off until every GST, account, Price, webhook, portal, preflight and separately authorised smoke gate passes. Never paste card/customer/provider payloads into logs or tickets.
 
 ## 11. Rollback and release close
+
+For `0079_recording_claim_expiry`, favour a compatible forward repair. Quiesce
+capture and all recording workers before an approved schema downgrade. The
+migration role must see zero `transcribing` recordings across tenants, including
+expired and legacy claims without an expiry timestamp. The downgrade refuses
+while any remain. It restores uploaded-only discovery and keeps the named worker
+grant and `PUBLIC` denial. Verify the expected head and readiness of the exact
+rollback image before resuming capture or worker claims.
 
 Contain with the narrowest kill switch; pause worker if contract compatibility is uncertain. The authority audit is diagnostic only and never grants privileges. If the new audit itself must be rolled back in an emergency, the prior validated `cf9c1dd885f85c444714ebee4182aebb1b9d1fef` release remains application-compatible with forward schema `0078`, but that rollback removes automatic enforcement and must not substitute for repairing a known authority defect. Never use the pre-`0078` release `27132ca`. Redeploy the last validated web/API/worker SHA together only if it supports the current forward schema. Retain migrations `0062_live_stripe_billing` through `0078_private_note_draft_sources` during application rollback so paid-through, acceptance, membership-authority, published-campaign immutability, conversation ownership, automatic-draft origin evidence and private-note provenance remain authoritative. The billing downgrade refuses to run while live authority exists; the progressive transcript downgrade refuses while provisional progressive data exists; the automatic-draft-origin downgrade refuses while tagged AI jobs exist; and the private-note-source downgrade refuses while pinned note snapshots exist. Do not delete or relabel billing, Terms, membership-authority, automatic job origins or transcript evidence to force a downgrade. Complete any required owner export and use the approved erasure path before a separately approved structural downgrade of private-note provenance. Migration `0076_briefing_source_observation` has a structurally reversible downgrade for migration testing, but that downgrade drops the scheduler freshness cursor and is operator-prohibited during an application rollback. Migration `0077_spin_methodology` is structurally reversible, but its downgrade replaces any SPIN selection with notes-only because the older schema cannot represent SPIN; it is likewise operator-prohibited during an application rollback. Keep the forward schema in place. Confirm liveness/readiness, worker probe, synthetic tenant, queue states and error rate. Restore the database only when a forward fix/application rollback cannot recover and the recovery owner approves the RPO impact. Restore objects and database to the same recovery point.
 

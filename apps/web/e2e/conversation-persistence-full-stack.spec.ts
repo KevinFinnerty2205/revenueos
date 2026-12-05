@@ -685,18 +685,18 @@ async function verifyRecordingReview(
     await expect(
       reopened.getByLabel("Your rough notes (original)"),
     ).toHaveValue(originalNote);
+    const recordingReview = reopened.getByRole("region", {
+      name: "Recording and transcript",
+    });
+    await expect(
+      recordingReview.getByText(expectedTranscript, { exact: true }),
+    ).toBeVisible();
+    await expect(
+      recordingReview.getByRole("button", {
+        name: /start recording|start microphone capture/i,
+      }),
+    ).toHaveCount(0);
     if (scenario.interactionType === "online_meeting") {
-      const recordingReview = reopened.getByRole("region", {
-        name: "Recording and transcript",
-      });
-      await expect(
-        recordingReview.getByText(expectedTranscript, { exact: true }),
-      ).toBeVisible();
-      await expect(
-        recordingReview.getByRole("button", {
-          name: /start recording|start microphone capture/i,
-        }),
-      ).toHaveCount(0);
       await expect(
         reopened.getByText(
           /Companion records meeting audio only when you start capture/,
@@ -708,6 +708,13 @@ async function verifyRecordingReview(
           animations: "disabled",
         });
       }
+    } else if (
+      process.env.CAPTURE_IN_PERSON_RECORDING_REVIEW_SCREENSHOT === "1"
+    ) {
+      await reopened.screenshot({
+        path: "../../docs/07-sprints/assets/in-person-recording-transcript-review.png",
+        animations: "disabled",
+      });
     }
   } finally {
     await page.close();
