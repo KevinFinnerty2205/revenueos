@@ -1042,37 +1042,50 @@ async function verifyRecordingReview(
       await reviewPage
         .getByRole("button", { name: "Relationship history" })
         .click();
-      const deleted = await reviewPage.request.delete(recordingUrl);
-      expect(deleted.ok()).toBeTruthy();
-      expect(await deleted.json()).toMatchObject({
-        id: recording.id,
-        deleted: true,
-      });
-      const deletedTranscript = await reopened.request.get(transcriptUrl);
-      expect(deletedTranscript.status()).toBe(404);
-
-      const releaseRecordingRead = Promise.withResolvers<void>();
+      const priorReadFetched = Promise.withResolvers<void>();
+      const releasePriorRead = Promise.withResolvers<void>();
+      const priorReadReleased = Promise.withResolvers<void>();
       await reopened.route(
-        `${apiBaseUrl}${apiPath}/recordings`,
+        transcriptUrl,
         async (route) => {
-          await releaseRecordingRead.promise;
-          await route.continue();
+          const beforeDeletion = await route.fetch();
+          expect(beforeDeletion.ok()).toBeTruthy();
+          priorReadFetched.resolve();
+          await releasePriorRead.promise;
+          await route.fulfill({ response: beforeDeletion });
+          priorReadReleased.resolve();
         },
+        { times: 1 },
       );
       try {
         await reopened.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await priorReadFetched.promise;
         await expect(
           recordingReview.getByText("Loading the recording and transcript…"),
         ).toBeVisible();
         await expect(recordingReview.getByText(expectedTranscript)).toHaveCount(
           0,
         );
+
+        const deleted = await reviewPage.request.delete(recordingUrl);
+        expect(deleted.ok()).toBeTruthy();
+        expect(await deleted.json()).toMatchObject({
+          id: recording.id,
+          deleted: true,
+        });
+        const deletedTranscript = await reopened.request.get(transcriptUrl);
+        expect(deletedTranscript.status()).toBe(404);
+
+        await reopened.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          recordingReview.getByText(
+            "There is no recording available to review.",
+          ),
+        ).toBeVisible();
       } finally {
-        releaseRecordingRead.resolve();
+        releasePriorRead.resolve();
       }
-      await expect(
-        recordingReview.getByText("There is no recording available to review."),
-      ).toBeVisible();
+      await priorReadReleased.promise;
       await expect(recordingReview.getByText(expectedTranscript)).toHaveCount(
         0,
       );

@@ -640,10 +640,8 @@ export function RecordingFoundation({
   useEffect(() => {
     if (!reviewOnly) return;
     const recheckRecording = () => {
-      if (
-        document.visibilityState === "visible" &&
-        loadAbortControllerRef.current === null
-      ) {
+      if (document.visibilityState === "visible") {
+        // An in-flight read may have started before the recording was deleted.
         void load();
       }
     };
