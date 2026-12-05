@@ -124,7 +124,9 @@ function StatefulPostInteractionCapture({
   const [safetyConfirmed, setSafetyConfirmed] = useState(false);
   const [voiceAcknowledged, setVoiceAcknowledged] = useState(false);
   const [answer, setAnswer] = useState("");
-  const [working, setWorking] = useState(false);
+  const [pendingAction, setPendingAction] = useState<
+    "start" | "answer" | "finish" | "review" | null
+  >(null);
   const [restoring, setRestoring] = useState(true);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [restoreRetryKey, setRestoreRetryKey] = useState(0);
@@ -145,6 +147,9 @@ function StatefulPostInteractionCapture({
   const chunksRef = useRef<Blob[]>([]);
   const recordingStartedAtRef = useRef<number | null>(null);
   const recordingCancelledRef = useRef(false);
+  const answerPendingRef = useRef(false);
+  const working = pendingAction !== null;
+  const savingAnswer = pendingAction === "answer";
 
   const remember = useCallback(
     <T extends DebriefSession>(next: T, expectedSessionId?: string) => {
@@ -285,7 +290,7 @@ function StatefulPostInteractionCapture({
       );
       return;
     }
-    setWorking(true);
+    setPendingAction("start");
     setError(null);
     setMessage(null);
     try {
@@ -310,14 +315,23 @@ function StatefulPostInteractionCapture({
           : "The capture could not be started.",
       );
     } finally {
-      setWorking(false);
+      setPendingAction(null);
     }
   }
 
   async function submitText() {
-    if (!session || !answer.trim()) return;
+    const answerText = answer.trim();
+    if (
+      !session ||
+      !answerText ||
+      working ||
+      recordingState !== "idle" ||
+      answerPendingRef.current
+    )
+      return;
     const expectedSessionId = session.id;
-    setWorking(true);
+    answerPendingRef.current = true;
+    setPendingAction("answer");
     setError(null);
     try {
       const next = await apiRequest<DebriefSession>(
@@ -325,7 +339,7 @@ function StatefulPostInteractionCapture({
         {
           method: "POST",
           body: JSON.stringify({
-            answerText: answer.trim(),
+            answerText,
             idempotencyKey: requestKey("answer"),
           }),
         },
@@ -339,7 +353,8 @@ function StatefulPostInteractionCapture({
           : "The answer could not be saved.",
       );
     } finally {
-      setWorking(false);
+      answerPendingRef.current = false;
+      setPendingAction(null);
     }
   }
 
@@ -480,7 +495,7 @@ function StatefulPostInteractionCapture({
   async function finish() {
     if (!session) return;
     const expectedSessionId = session.id;
-    setWorking(true);
+    setPendingAction("finish");
     setError(null);
     try {
       const next = await apiRequest<DebriefSession>(
@@ -509,7 +524,7 @@ function StatefulPostInteractionCapture({
           : "The captured evidence could not be prepared for review.",
       );
     } finally {
-      setWorking(false);
+      setPendingAction(null);
     }
   }
 
@@ -517,7 +532,7 @@ function StatefulPostInteractionCapture({
     if (!session || decisionsReady(session.candidates, decisions) === false)
       return;
     const expectedSessionId = session.id;
-    setWorking(true);
+    setPendingAction("review");
     setError(null);
     try {
       const next = await apiRequest<DebriefReviewResponse>(
@@ -552,7 +567,7 @@ function StatefulPostInteractionCapture({
           : "The review could not be completed.",
       );
     } finally {
-      setWorking(false);
+      setPendingAction(null);
     }
   }
 
@@ -696,7 +711,10 @@ function StatefulPostInteractionCapture({
                 className="min-h-32 w-full rounded-xl border border-slate-300 px-4 py-3 text-slate-950 focus:border-brand-secondary focus:outline-none focus:ring-2 focus:ring-brand-secondary/25"
                 maxLength={12_000}
                 value={answer}
-                onChange={(event) => setAnswer(event.target.value)}
+                readOnly={savingAnswer}
+                onChange={(event) => {
+                  if (!answerPendingRef.current) setAnswer(event.target.value);
+                }}
                 placeholder="Report what changed, what was agreed, and what needs follow-up."
               />
               <div className="flex flex-wrap gap-3">
@@ -708,8 +726,11 @@ function StatefulPostInteractionCapture({
                   }
                   onClick={() => void submitText()}
                 >
-                  {working ? "Saving…" : "Save answer"}
+                  {savingAnswer ? "Saving…" : "Save answer"}
                 </button>
+                <span className="sr-only" role="status">
+                  {savingAnswer ? "Saving answer…" : ""}
+                </span>
                 {session.canFinish ? (
                   <button
                     type="button"

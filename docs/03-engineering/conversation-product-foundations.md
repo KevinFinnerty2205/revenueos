@@ -313,6 +313,13 @@ storage cleanup needs a retry. Debrief rechecks the recording after extraction
 before corroborating any items. A cancelled Debrief stays cancelled when a
 pending provider request returns.
 
+An interrupted batch transcription can be retried from the saved recording
+after its claim expires. The worker keeps the original minute reservation and
+accepts a transcript only from the current attempt. An exhausted recording
+shows a failed transcription and frees its slot for the next recording.
+During a Debrief answer save, the answer stays readable. If saving fails, the
+editor returns with the same text ready to retry.
+
 Uvicorn access logs are disabled in local, CI and production start commands because
 their default format includes query strings. The existing structured HTTP log retains
 the method, path, status, duration, request ID and trusted identity metadata without

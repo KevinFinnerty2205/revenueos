@@ -182,7 +182,6 @@ jobs:
               session_factory = create_session_factory(engine)
               assert session_factory is not None
               role = "revenueos_fixture_runtime"
-              recording_discovery = "public.revenueos_recording_worker_eligible_organisations(integer)"
               try:
                   await ensure_development_identity(session_factory)
                   async with engine.begin() as connection:
@@ -192,11 +191,10 @@ jobs:
                           f"GRANT USAGE ON SCHEMA public TO {role}",
                           f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}",
                           f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}",
-                          f"REVOKE ALL ON FUNCTION {recording_discovery} FROM PUBLIC",
                       ):
                           await connection.exec_driver_sql(statement)
                       functions = [signature for _, signature in WORKER_DISCOVERY_FUNCTIONS]
-                      for signature in (*functions, recording_discovery):
+                      for signature in functions:
                           await connection.exec_driver_sql(f"GRANT EXECUTE ON FUNCTION {signature} TO {role}")
               finally:
                   await engine.dispose()

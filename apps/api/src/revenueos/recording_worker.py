@@ -1,15 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import tempfile
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
-from sqlalchemy import delete, select, text
+from sqlalchemy import ColumnElement, and_, delete, or_, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -50,6 +51,9 @@ from revenueos.transcription_provider import (
 
 logger = logging.getLogger("revenueos.recording_worker")
 
+TRANSCRIPTION_CLAIM_DURATION = timedelta(minutes=10)
+TRANSCRIPTION_ATTEMPT_TIMEOUT = timedelta(minutes=8)
+
 
 @dataclass(frozen=True)
 class ClaimedRecording:
@@ -62,6 +66,8 @@ class ClaimedRecording:
     duration_seconds: int
     total_bytes: int
     recording_type: str
+    attempt: int
+    claim_expires_at: datetime
 
 
 @dataclass(frozen=True)
@@ -70,6 +76,19 @@ class RecordingChunkSource:
     byte_size: int
     checksum_sha256: str
     storage_key: str
+
+
+def _ready_for_transcription(now: datetime) -> ColumnElement[bool]:
+    return or_(
+        RecordingSession.lifecycle_status == "uploaded",
+        and_(
+            RecordingSession.lifecycle_status == "transcribing",
+            or_(
+                RecordingSession.transcription_claim_expires_at.is_(None),
+                RecordingSession.transcription_claim_expires_at <= now,
+            ),
+        ),
+    )
 
 
 class RecordingWorkerService:
@@ -102,7 +121,7 @@ class RecordingWorkerService:
                 .where(
                     Organisation.id.in_(
                         select(RecordingSession.organisation_id).where(
-                            RecordingSession.lifecycle_status == "uploaded",
+                            _ready_for_transcription(datetime.now(UTC)),
                             RecordingSession.deleted_at.is_(None),
                         )
                     )
@@ -126,28 +145,35 @@ class RecordingWorkerService:
         async with self._session_factory() as session, session.begin():
             await set_tenant_database_context(session, organisation_id)
             repository = RecordingRepository(session)
-            if await repository.transcribing_count(organisation_id) >= (
-                self._settings.private_beta_max_simultaneous_transcriptions
-            ):
-                return None
-            recording = await session.scalar(
+            now = datetime.now(UTC)
+            eligible = (
                 select(RecordingSession)
                 .where(
                     RecordingSession.organisation_id == organisation_id,
-                    RecordingSession.lifecycle_status == "uploaded",
                     RecordingSession.deleted_at.is_(None),
-                    RecordingSession.transcription_attempts < self._settings.private_beta_transcription_retries,
+                    _ready_for_transcription(now),
                 )
                 .order_by(RecordingSession.upload_completed_at, RecordingSession.created_at, RecordingSession.id)
                 .with_for_update(skip_locked=True)
-                .limit(1)
+            )
+            max_attempts = self._settings.private_beta_transcription_retries
+            max_active = self._settings.private_beta_max_simultaneous_transcriptions
+            exhausted = await session.scalars(
+                eligible.where(RecordingSession.transcription_attempts >= max_attempts).limit(max_active)
+            )
+            for record in exhausted:
+                await self._set_recording_failure(session, record, "transcription_attempts_exhausted", retryable=False)
+            if await repository.transcribing_count(organisation_id, now) >= max_active:
+                return None
+            recording = await session.scalar(
+                eligible.where(RecordingSession.transcription_attempts < max_attempts).limit(1)
             )
             if recording is None:
                 return None
             assert recording.duration_seconds is not None
             requested_minutes = transcription_minutes(recording.duration_seconds)
             if recording.transcription_started_at is None:
-                usage_date = datetime.now(UTC).date()
+                usage_date = now.date()
                 usage = await repository.daily_usage(organisation_id, usage_date, for_update=True)
                 if usage is None:
                     usage = RecordingUsageCounter(
@@ -161,25 +187,17 @@ class RecordingWorkerService:
                 if usage.transcription_minutes + requested_minutes > (
                     self._settings.private_beta_max_transcription_minutes_per_day
                 ):
-                    recording.lifecycle_status = transition_recording(recording.lifecycle_status, "failed")
-                    recording.failure_code = "daily_transcription_minutes_limit_exceeded"
-                    await self._set_online_meeting_ingestion_state(
-                        session,
-                        recording.organisation_id,
-                        recording.interaction_id,
-                        "failed",
-                    )
-                    self._event(
-                        session,
-                        recording,
-                        "transcription_failed",
-                        {"error_code": recording.failure_code},
+                    await self._set_recording_failure(
+                        session, recording, "daily_transcription_minutes_limit_exceeded", retryable=False
                     )
                     return None
                 usage.transcription_minutes += requested_minutes
+            claimed_at = datetime.now(UTC)
+            claim_expires_at = claimed_at + TRANSCRIPTION_CLAIM_DURATION
             recording.lifecycle_status = transition_recording(recording.lifecycle_status, "transcribing")
             recording.transcription_attempts += 1
-            recording.transcription_started_at = recording.transcription_started_at or datetime.now(UTC)
+            recording.transcription_started_at = recording.transcription_started_at or claimed_at
+            recording.transcription_claim_expires_at = claim_expires_at
             recording.failure_code = None
             self._event(
                 session,
@@ -197,10 +215,14 @@ class RecordingWorkerService:
                 duration_seconds=recording.duration_seconds,
                 total_bytes=recording.total_bytes,
                 recording_type=recording.recording_type,
+                attempt=recording.transcription_attempts,
+                claim_expires_at=claim_expires_at,
             )
 
     async def process(self, claim: ClaimedRecording) -> None:
         temporary_path: Path | None = None
+        # Base the budget on when the claim was made, leaving time to record a retry before expiry.
+        attempt_deadline = claim.claim_expires_at - (TRANSCRIPTION_CLAIM_DURATION - TRANSCRIPTION_ATTEMPT_TIMEOUT)
         try:
             if self._provider.max_audio_bytes is not None and claim.total_bytes > self._provider.max_audio_bytes:
                 await self._record_failure(
@@ -218,19 +240,24 @@ class RecordingWorkerService:
                     },
                 )
                 return
-            chunks = await self._load_manifest(claim)
-            temporary_path = await self._assemble(claim, chunks)
-            if self._provider.provider_name == "openai":
-                await self._reserve_external_request(claim)
-            result = await execute_recording_transcription(
-                self._provider,
-                audio_path=temporary_path,
-                mime_type=claim.mime_type,
-                language=claim.language,
-                duration_seconds=claim.duration_seconds,
-                timeout_seconds=self._settings.transcription_timeout_seconds,
-            )
-            await self._persist_result(claim, result)
+            async with asyncio.timeout((attempt_deadline - datetime.now(UTC)).total_seconds()):
+                chunks = await self._load_manifest(claim)
+                if chunks is None:
+                    return
+                temporary_path = await self._assemble(claim, chunks)
+                if self._provider.provider_name == "openai" and not await self._reserve_external_request(claim):
+                    return
+                result = await execute_recording_transcription(
+                    self._provider,
+                    audio_path=temporary_path,
+                    mime_type=claim.mime_type,
+                    language=claim.language,
+                    duration_seconds=claim.duration_seconds,
+                    timeout_seconds=self._settings.transcription_timeout_seconds,
+                )
+                await self._persist_result(claim, result)
+        except TimeoutError:
+            await self._record_failure(claim, "transcription_attempt_timeout", retryable=True)
         except (PrivateObjectStorageError, UnsafeAudioError) as exc:
             await self._record_failure(claim, "recording_source_unavailable", retryable=False)
             logger.warning(
@@ -271,9 +298,11 @@ class RecordingWorkerService:
             if temporary_path is not None:
                 temporary_path.unlink(missing_ok=True)
 
-    async def _load_manifest(self, claim: ClaimedRecording) -> list[RecordingChunkSource]:
+    async def _load_manifest(self, claim: ClaimedRecording) -> list[RecordingChunkSource] | None:
         async with self._session_factory() as session, session.begin():
             await set_tenant_database_context(session, claim.organisation_id)
+            if await self._lock_current_claim(session, claim) is None:
+                return None
             rows = await RecordingRepository(session).list_chunks(claim.organisation_id, claim.recording_id)
             if (
                 [item.sequence_number for item in rows] != list(range(len(rows)))
@@ -313,13 +342,15 @@ class RecordingWorkerService:
             if total_bytes != claim.total_bytes:
                 raise UnsafeAudioError("The assembled recording size does not match its manifest.")
             return path
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             path.unlink(missing_ok=True)
             raise
 
-    async def _reserve_external_request(self, claim: ClaimedRecording) -> None:
+    async def _reserve_external_request(self, claim: ClaimedRecording) -> bool:
         async with self._session_factory() as session, session.begin():
             await set_tenant_database_context(session, claim.organisation_id)
+            if await self._lock_current_claim(session, claim) is None:
+                return False
             await BetaService(
                 session,
                 TenantContext(
@@ -329,6 +360,30 @@ class RecordingWorkerService:
                 ),
                 self._settings,
             ).reserve_provider_request(self._provider.provider_name)
+            return True
+
+    @staticmethod
+    async def _lock_current_claim(session: AsyncSession, claim: ClaimedRecording) -> RecordingSession | None:
+        recording = await session.scalar(
+            select(RecordingSession)
+            .where(
+                RecordingSession.organisation_id == claim.organisation_id,
+                RecordingSession.id == claim.recording_id,
+                RecordingSession.interaction_id == claim.interaction_id,
+                RecordingSession.lifecycle_status == "transcribing",
+                RecordingSession.deleted_at.is_(None),
+                RecordingSession.transcription_attempts == claim.attempt,
+            )
+            .with_for_update()
+        )
+        if recording is None or recording.transcription_claim_expires_at is None:
+            return None
+        expires_at = recording.transcription_claim_expires_at
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at != claim.claim_expires_at or expires_at <= datetime.now(UTC):
+            return None
+        return recording
 
     async def _persist_result(
         self,
@@ -338,14 +393,7 @@ class RecordingWorkerService:
         async with self._session_factory() as session, session.begin():
             await set_tenant_database_context(session, claim.organisation_id)
             repository = RecordingRepository(session)
-            recording = await session.scalar(
-                select(RecordingSession)
-                .where(
-                    RecordingSession.organisation_id == claim.organisation_id,
-                    RecordingSession.id == claim.recording_id,
-                )
-                .with_for_update()
-            )
+            recording = await self._lock_current_claim(session, claim)
             if recording is None:
                 return None
             existing_version = await repository.get_recording_transcript_version(
@@ -353,8 +401,8 @@ class RecordingWorkerService:
                 claim.recording_id,
             )
             if existing_version is not None and existing_version.source != "progressive":
-                if recording.lifecycle_status != "completed":
-                    recording.lifecycle_status = "completed"
+                recording.lifecycle_status = transition_recording(recording.lifecycle_status, "completed")
+                recording.transcription_claim_expires_at = None
                 self._mark_automatic_draft_requested(session, recording, existing_version.meeting_id)
                 await self._set_online_meeting_ingestion_state(
                     session,
@@ -363,8 +411,6 @@ class RecordingWorkerService:
                     "ready",
                 )
                 return existing_version.meeting_id
-            if recording.lifecycle_status != "transcribing":
-                return None
             now = datetime.now(UTC)
             meeting = await repository.get_meeting_for_interaction(claim.organisation_id, claim.interaction_id)
             transcript = None
@@ -499,6 +545,7 @@ class RecordingWorkerService:
                 for item in result.segments
             )
             recording.lifecycle_status = transition_recording(recording.lifecycle_status, "completed")
+            recording.transcription_claim_expires_at = None
             recording.transcript_evidence_id = evidence_id
             recording.transcript_version_id = version_id
             recording.transcription_provider_key = result.provider_name
@@ -548,33 +595,31 @@ class RecordingWorkerService:
     async def _record_failure(self, claim: ClaimedRecording, code: str, *, retryable: bool) -> None:
         async with self._session_factory() as session, session.begin():
             await set_tenant_database_context(session, claim.organisation_id)
-            recording = await session.scalar(
-                select(RecordingSession)
-                .where(
-                    RecordingSession.organisation_id == claim.organisation_id,
-                    RecordingSession.id == claim.recording_id,
-                )
-                .with_for_update()
-            )
-            if recording is None or recording.lifecycle_status != "transcribing":
-                return
-            if retryable and recording.transcription_attempts < self._settings.private_beta_transcription_retries:
-                recording.lifecycle_status = transition_recording(recording.lifecycle_status, "uploaded")
-            else:
-                recording.lifecycle_status = transition_recording(recording.lifecycle_status, "failed")
-                await self._set_online_meeting_ingestion_state(
-                    session,
-                    recording.organisation_id,
-                    recording.interaction_id,
-                    "failed",
-                )
-            recording.failure_code = code
-            self._event(
+            recording = await self._lock_current_claim(session, claim)
+            if recording is not None:
+                await self._set_recording_failure(session, recording, code, retryable=retryable)
+
+    async def _set_recording_failure(
+        self, session: AsyncSession, recording: RecordingSession, code: str, *, retryable: bool
+    ) -> None:
+        if retryable and recording.transcription_attempts < self._settings.private_beta_transcription_retries:
+            recording.lifecycle_status = transition_recording(recording.lifecycle_status, "uploaded")
+        else:
+            recording.lifecycle_status = transition_recording(recording.lifecycle_status, "failed")
+            await self._set_online_meeting_ingestion_state(
                 session,
-                recording,
-                "transcription_failed",
-                {"error_code": code, "retryable": retryable},
+                recording.organisation_id,
+                recording.interaction_id,
+                "failed",
             )
+        recording.transcription_claim_expires_at = None
+        recording.failure_code = code
+        self._event(
+            session,
+            recording,
+            "transcription_failed",
+            {"error_code": code, "retryable": retryable},
+        )
 
     @staticmethod
     def _transcript_source(recording_type: str) -> str:

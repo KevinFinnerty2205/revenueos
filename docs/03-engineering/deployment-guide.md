@@ -24,8 +24,8 @@ setup, operation, cost and recovery evidence; neither is production-data
 approval.
 
 WO-039C added a conditional supervised real-data path through its then-current
-Alembic head. The repository has since advanced to `0078_private_note_draft_sources`;
-that does not widen the activation approval. Before any named partner,
+Alembic head. The repository now expects `0079_recording_claim_expiry`.
+Production rollout requires separate approval. Before any named partner,
 run the [real-data production preflight and lifecycle runbook](real-data-operations.md)
 and satisfy its Clerk, runtime-role/RLS, encrypted backup/restore, support, legal,
 provider and feature-profile gates. Unsupervised and commercial beta remain blocked.
@@ -101,7 +101,7 @@ are verified. No Event provider credential is required or supported.
 2. Back up and verify recovery expectations for PostgreSQL.
 3. Apply Alembic with the guarded migration role.
 4. In the same PRE_DEPLOY job, require the migration-side runtime-authority audit to
-   pass for all four worker-discovery functions; then confirm migration drift checks
+   pass for all five worker-discovery functions, then confirm migration drift checks
    are clean.
 5. Start/update the API and verify `/health/live` and `/health/ready`.
 6. Start/update the worker and verify content-free worker/provider telemetry.
