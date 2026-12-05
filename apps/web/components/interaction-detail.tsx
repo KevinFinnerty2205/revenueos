@@ -194,16 +194,15 @@ function InteractionDetailSession({
 
   const isActive = interaction.lifecycleStatus === "in_progress";
   const isCompleted = interaction.lifecycleStatus === "completed";
-  const reviewStandaloneRecording =
-    isCompleted &&
-    interaction.interactionType === "face_to_face_meeting" &&
-    interaction.meetingId === null &&
-    interaction.recordingAvailable;
+  const isInPersonMeeting =
+    interaction.interactionType === "face_to_face_meeting";
+  const isOnlineMeeting = interaction.interactionType === "online_meeting";
   const showRecordingReview =
-    reviewStandaloneRecording ||
-    (isCompleted &&
-      interaction.interactionType === "online_meeting" &&
-      interaction.recordingAvailable);
+    isCompleted &&
+    interaction.recordingAvailable &&
+    (isInPersonMeeting || isOnlineMeeting);
+  const reviewStandaloneRecording =
+    showRecordingReview && isInPersonMeeting && interaction.meetingId === null;
   const browserRecording = (
     <BetaFeatureGate feature="recordingCapture">
       <RecordingFoundation
@@ -595,12 +594,12 @@ function InteractionDetailSession({
           <p className="mt-2 text-sm leading-6 text-slate-600">
             Add only authorised source material that helps complete the review.
           </p>
-          {!reviewStandaloneRecording ? (
+          {!showRecordingReview || isOnlineMeeting ? (
             <div
               className="mt-5"
               id={showRecordingReview ? undefined : "recording"}
             >
-              {interaction.interactionType === "online_meeting" ? (
+              {isOnlineMeeting ? (
                 <OnlineMeetingCapture
                   interaction={interaction}
                   onTranscriptImported={(result) => {

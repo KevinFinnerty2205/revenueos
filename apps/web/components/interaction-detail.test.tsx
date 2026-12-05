@@ -627,17 +627,12 @@ describe("InteractionDetail", () => {
     {
       kind: "linked in-person",
       interactionType: "face_to_face_meeting",
-      recordingHeading: "Record interaction",
-      directReview: false,
     },
     {
       kind: "linked online",
       interactionType: "online_meeting",
-      recordingHeading: "Recording and transcript",
-      directReview: true,
     },
-  ] as const)("$kind recording review", async (scenario) => {
-    const { interactionType, recordingHeading, directReview } = scenario;
+  ] as const)("$kind recording review", async ({ interactionType }) => {
     const recording: RecordingSession = {
       id: "recording-1",
       interactionId: interaction.id,
@@ -717,11 +712,8 @@ describe("InteractionDetail", () => {
         reviewOnly
       />,
     );
-    if (!directReview)
-      fireEvent.click(screen.getByText("More capture options"));
-
     const recordingCard = await screen.findByRole("region", {
-      name: recordingHeading,
+      name: "Recording and transcript",
     });
     expect(recordingCard).toBeVisible();
     expect(container.querySelectorAll("#recording")).toHaveLength(1);
@@ -730,22 +722,28 @@ describe("InteractionDetail", () => {
         "Verified synthetic meeting transcript.",
       ),
     ).toBeVisible();
-    if (directReview) {
-      expect(
-        within(recordingCard).queryByRole("button"),
-      ).not.toBeInTheDocument();
-      expect(
-        within(recordingCard).queryByRole("textbox"),
-      ).not.toBeInTheDocument();
+    expect(within(recordingCard).queryByRole("button")).not.toBeInTheDocument();
+    expect(
+      within(recordingCard).queryByRole("textbox"),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /A newer private draft for transcript version 2 is ready/,
+      ),
+    ).toBeVisible();
+    const online = interactionType === "online_meeting";
+    if (online) {
       expect(screen.getByText("Online meeting capture")).not.toBeVisible();
-      fireEvent.click(screen.getByText("More capture options"));
-      expect(screen.getByText("Online meeting capture")).toBeVisible();
-      expect(
-        fetchMock.mock.calls.filter(([input]) =>
-          String(input).endsWith("/recordings"),
-        ),
-      ).toHaveLength(1);
     }
+    fireEvent.click(screen.getByText("More capture options"));
+    if (online)
+      expect(screen.getByText("Online meeting capture")).toBeVisible();
+    expect(container.querySelector("#visual-evidence")).toBeVisible();
+    expect(
+      fetchMock.mock.calls.filter(([input]) =>
+        String(input).endsWith("/recordings"),
+      ),
+    ).toHaveLength(1);
     expect(screen.getByLabelText("Your rough notes (original)")).toHaveValue(
       generatedWorkspace.liveNotes,
     );
