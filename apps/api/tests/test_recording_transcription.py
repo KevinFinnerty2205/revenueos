@@ -17,8 +17,16 @@ from httpx import Response
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from revenueos.ai_mock_provider import DeterministicMockAIProvider
+from revenueos.ai_provider_contracts import (
+    AIDebriefEvidenceProviderInput,
+    AIDebriefQuestionProviderInput,
+    ProviderRequest,
+    ProviderResponse,
+)
 from revenueos.auth import get_current_user
 from revenueos.config import Settings
+from revenueos.debrief_contracts import AI_DEBRIEF_EVIDENCE_REQUEST_TYPE, AI_DEBRIEF_QUESTION_REQUEST_TYPE
 from revenueos.errors import PublicAPIError
 from revenueos.main import create_app
 from revenueos.models import (
@@ -38,7 +46,7 @@ from revenueos.models import (
 from revenueos.recording_contracts import RecordingTranscriptionResult
 from revenueos.recording_lifecycle import transition_recording
 from revenueos.recording_maintenance import reconcile_recording_storage
-from revenueos.recording_storage import create_recording_storage
+from revenueos.recording_storage import PrivateObjectStorageError, create_recording_storage
 from revenueos.recording_worker import RecordingWorkerService
 from revenueos.transcription_provider import (
     DeterministicMockTranscriptionProvider,
@@ -48,6 +56,7 @@ from revenueos.transcription_provider import (
     TranscriptionTransientError,
     execute_recording_transcription,
 )
+from revenueos.visual_storage import LocalVisualStorage
 
 from .conftest import PRIMARY_ORGANISATION_ID, PRIMARY_USER_ID, TEST_DB_URL, TEST_VISUAL_STORAGE
 from .test_business_api import create_company, create_opportunity
@@ -834,6 +843,143 @@ def test_recording_delete_is_object_first_and_reconciliation_removes_orphans(
             await engine.dispose()
 
     assert asyncio.run(inspect()) == ("deleted", "deleted")
+
+
+@pytest.fixture
+def standalone_recording_paths(recording_client: TestClient) -> tuple[str, str]:
+    interaction = create_interaction(recording_client, interaction_type="manual_interaction")
+    interaction_path = f"/api/v1/interactions/{interaction['id']}"
+    updated = recording_client.patch(interaction_path, json={"interactionType": "face_to_face_meeting"})
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["meetingId"] is None
+
+    interaction_id = str(interaction["id"])
+    recording_id = str(_create_recording(recording_client, interaction_id)["id"])
+    _start(recording_client, interaction_id, recording_id)
+    _stop(recording_client, interaction_id, recording_id)
+    _upload_chunk(
+        recording_client,
+        interaction_id,
+        recording_id,
+        0,
+        b"\x1aE\xdf\xa3MOCK_TRANSCRIPT:The budget is approved. We should schedule a follow-up tomorrow. Synthetic capture marker.",
+    )
+    finalised = _finalize(recording_client, interaction_id, recording_id, last_sequence_number=0)
+    assert finalised.status_code == 200, finalised.text  # type: ignore[attr-defined]
+
+    async def run_worker() -> None:
+        engine = create_async_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+        try:
+            factory = async_sessionmaker(engine, expire_on_commit=False)
+            assert await RecordingWorkerService(factory, recording_settings()).run_once() is True
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run_worker())
+    completed = recording_client.post(f"{interaction_path}/complete", json={})
+    assert completed.status_code == 200, completed.text
+    return f"{interaction_path}/debrief", f"{interaction_path}/recordings/{recording_id}"
+
+
+def _open_recording_debrief(client: TestClient, path: str, *, key: str, expected_question: str) -> str:
+    opened = client.post(
+        path,
+        json={"captureType": "ai_debrief", "safetyConfirmed": True, "idempotencyKey": key},
+    )
+    assert opened.status_code == 201, opened.text
+    assert opened.json()["currentQuestion"]["question"] == expected_question
+    return f"{path}/{opened.json()['id']}"
+
+
+def _answer_recording_debrief(client: TestClient, path: str) -> Response:
+    return client.post(f"{path}/response", json={"answerText": "The budget is approved.", "idempotencyKey": "answer"})
+
+
+def _finish_recording_debrief(client: TestClient, path: str, *, conflict_state: str) -> None:
+    finished = client.post(f"{path}/finish", json={"idempotencyKey": "finish", "finishEarly": True})
+    assert finished.status_code == 200, finished.text
+    assert finished.json()["lifecycleStatus"] == "review"
+    assert {item["conflictState"] for item in finished.json()["candidates"]} == {conflict_state}
+
+
+async def _recording_storage_cleanup_fails(_storage: LocalVisualStorage, _storage_key: str) -> None:
+    raise PrivateObjectStorageError("Synthetic deletion failure")
+
+
+def _assert_recording_deletion_pending(response: Response) -> None:
+    assert response.status_code == 200, response.text
+    assert response.json()["retryRequired"] is True
+    assert response.json()["deleted"] is False
+
+
+def test_standalone_debrief_ignores_recording_while_deletion_is_pending(
+    recording_client: TestClient,
+    standalone_recording_paths: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    debrief_path, recording_path = standalone_recording_paths
+    with_recording = _open_recording_debrief(
+        recording_client,
+        debrief_path,
+        key="with-recording",
+        expected_question="What important outcome might the recording have missed?",
+    )
+    assert _answer_recording_debrief(recording_client, with_recording).status_code == 200
+    _finish_recording_debrief(recording_client, with_recording, conflict_state="corroborated")
+
+    monkeypatch.setattr(LocalVisualStorage, "delete", _recording_storage_cleanup_fails)
+    _assert_recording_deletion_pending(recording_client.delete(recording_path))
+    without_recording = _open_recording_debrief(
+        recording_client, debrief_path, key="without-recording", expected_question="How did it go?"
+    )
+    answered = _answer_recording_debrief(recording_client, without_recording)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["currentQuestion"]["target"] == "next_step"
+    _finish_recording_debrief(recording_client, without_recording, conflict_state="not_assessed")
+
+
+@pytest.mark.parametrize(
+    "provider_job_type",
+    [AI_DEBRIEF_QUESTION_REQUEST_TYPE, AI_DEBRIEF_EVIDENCE_REQUEST_TYPE],
+    ids=["next-question", "candidate-review"],
+)
+def test_standalone_debrief_rechecks_recording_after_provider_call(
+    recording_client: TestClient,
+    standalone_recording_paths: tuple[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    provider_job_type: str,
+) -> None:
+    debrief_path, recording_path = standalone_recording_paths
+    session_path = _open_recording_debrief(
+        recording_client,
+        debrief_path,
+        key="in-flight-recording-deletion",
+        expected_question="What important outcome might the recording have missed?",
+    )
+    original_execute = DeterministicMockAIProvider.execute
+
+    async def execute_then_delete(provider: DeterministicMockAIProvider, request: ProviderRequest) -> ProviderResponse:
+        response = await original_execute(provider, request)
+        if request.job_type == provider_job_type:
+            assert isinstance(request.input_payload, (AIDebriefQuestionProviderInput, AIDebriefEvidenceProviderInput))
+            prompt = "\n".join(message.content for message in request.input_payload.messages)
+            assert '"directRecordingAvailable":true' in prompt
+            assert "Synthetic capture marker" not in prompt
+            if request.job_type == AI_DEBRIEF_QUESTION_REQUEST_TYPE:
+                assert isinstance(response.output_payload, dict)
+                assert response.output_payload["target"] == "stakeholder"
+            deletion = await asyncio.to_thread(recording_client.delete, recording_path)
+            _assert_recording_deletion_pending(deletion)
+        return response
+
+    monkeypatch.setattr(LocalVisualStorage, "delete", _recording_storage_cleanup_fails)
+    monkeypatch.setattr(DeterministicMockAIProvider, "execute", execute_then_delete)
+    answered = _answer_recording_debrief(recording_client, session_path)
+    assert answered.status_code == 200, answered.text
+    if provider_job_type == AI_DEBRIEF_QUESTION_REQUEST_TYPE:
+        assert answered.json()["currentQuestion"]["target"] == "next_step"
+    else:
+        _finish_recording_debrief(recording_client, session_path, conflict_state="not_assessed")
 
 
 def test_recording_limits_lifecycle_and_metadata_only_observability(recording_client: TestClient) -> None:

@@ -309,6 +309,7 @@ export function RecordingFoundation({
   interactionId,
   interactionType,
   lifecycleStatus,
+  reviewOnly = false,
   startDisabled = false,
   showTranscript = true,
   fallbackHref = "#debrief",
@@ -331,6 +332,7 @@ export function RecordingFoundation({
   interactionId: string;
   interactionType: InteractionType;
   lifecycleStatus: InteractionLifecycleStatus;
+  reviewOnly?: boolean;
   startDisabled?: boolean;
   showTranscript?: boolean;
   fallbackHref?: string;
@@ -477,18 +479,18 @@ export function RecordingFoundation({
           finalMimeState: isFinalizedUpload(restored) ? "finalised" : "either",
         });
       }
-      const latest =
-        (restored && isUnfinishedUpload(restored) ? restored : null) ??
-        recordings.find((item) => isUnfinishedBrowserRecording(item)) ??
-        restored ??
-        recordings[0] ??
-        null;
+      const latest = reviewOnly
+        ? recordings.find(isFinalizedUpload)
+        : ((restored && isUnfinishedUpload(restored) ? restored : null) ??
+          recordings.find(isUnfinishedBrowserRecording) ??
+          restored ??
+          recordings[0]);
       if (latest?.id !== prior?.id) {
         setUploadedChunks(0);
         nextSequenceRef.current = 0;
       }
       const available =
-        latest &&
+        !latest ||
         ["cancelled", "deleting", "deleted"].includes(latest.lifecycleStatus)
           ? null
           : latest;
@@ -569,6 +571,7 @@ export function RecordingFoundation({
     } catch (requestError: unknown) {
       if (!isCurrent()) return;
       if (
+        !reviewOnly &&
         idleStateRef.current === "unsupported" &&
         !recordingRef.current &&
         !expected
@@ -576,7 +579,7 @@ export function RecordingFoundation({
         return;
       }
       setHistoryNeedsRetry(true);
-      if (requestError instanceof RecordingSessionIdentityError) {
+      if (reviewOnly || requestError instanceof RecordingSessionIdentityError) {
         setTranscription(null);
         transcriptionRecordingIdRef.current = null;
       }
@@ -591,7 +594,7 @@ export function RecordingFoundation({
         if (isCurrent()) setHistoryLoading(false);
       }
     }
-  }, [interactionId, onRecoveryListVerified]);
+  }, [interactionId, onRecoveryListVerified, reviewOnly]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1669,23 +1672,29 @@ export function RecordingFoundation({
     <section className="form-card" aria-labelledby="recording-foundation-title">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-bold uppercase tracking-wide text-brand-secondary">
-            Browser beta
-          </p>
+          {!reviewOnly ? (
+            <p className="text-xs font-bold uppercase tracking-wide text-brand-secondary">
+              Browser beta
+            </p>
+          ) : null}
           <h2
             id="recording-foundation-title"
             className="mt-1 text-2xl font-semibold text-slate-950"
           >
-            {recovering ? "Recover recording" : "Record interaction"}
+            {reviewOnly
+              ? "Recording and transcript"
+              : recovering
+                ? "Recover recording"
+                : "Record interaction"}
           </h2>
         </div>
-        {!recovering ? (
+        {!reviewOnly && !recovering ? (
           <span className="rounded-full bg-amber-50 px-3 py-1 text-xs font-bold text-amber-900">
             Keep this page open
           </span>
         ) : null}
       </div>
-      {!recovering ? (
+      {!reviewOnly && !recovering ? (
         <p className="mt-3 text-sm leading-6 text-slate-600">
           Browser recording may stop if this page closes, your device locks, or
           the browser moves to the background. Completed chunks can be retried
@@ -1704,7 +1713,27 @@ export function RecordingFoundation({
         />
       ) : null}
 
-      {!browserCaptureApplies ? (
+      {reviewOnly ? (
+        <>
+          {!transcription && !error ? (
+            <p role="status" className="mt-3 text-sm text-slate-600">
+              {historyLoading || state === "checking"
+                ? "Loading the recording and transcript…"
+                : "There is no recording available to review."}
+            </p>
+          ) : null}
+          {historyNeedsRetry ? (
+            <button
+              type="button"
+              className="secondary-button mt-3"
+              disabled={historyLoading}
+              onClick={() => void load()}
+            >
+              Retry loading the recording
+            </button>
+          ) : null}
+        </>
+      ) : !browserCaptureApplies ? (
         <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-sm leading-6 text-indigo-950">
           <p role="status" className="font-semibold">
             A browser cannot reliably record the same phone call running on this
@@ -2046,7 +2075,7 @@ export function RecordingFoundation({
           ) : null}
         </div>
       ) : null}
-      {error && state !== "permission_denied" ? (
+      {error && (reviewOnly || state !== "permission_denied") ? (
         <p
           role="alert"
           className="mt-4 rounded-xl bg-red-50 p-4 text-sm text-red-900"

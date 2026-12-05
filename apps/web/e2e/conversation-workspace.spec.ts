@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import type { ConversationWorkspaceResponse } from "@revenueos/shared";
+import type {
+  ConversationWorkspaceResponse,
+  Interaction,
+  RecordingSession,
+  RecordingTranscription,
+} from "@revenueos/shared";
 
 test("account history opens one CRM-independent conversation workspace and preserves private notes across sections", async ({
   page,
@@ -881,4 +886,184 @@ test("a CRM-free private note saves and reloads when AI Companion is disabled", 
         request.includes("/live-intelligence"),
     ),
   ).toBe(false);
+});
+
+test("an earlier in-person recording has a direct transcript and manual review path", async ({
+  page,
+}) => {
+  const id = "standalone-recording-proof";
+  const organisationId = "organisation-proof";
+  const userId = "owner-proof";
+  const path = `/api/v1/interactions/${id}`;
+  const startedAt = "2026-11-01T00:00:00Z";
+  const finishedAt = "2026-11-01T00:45:00Z";
+  const recordingId = "recording-proof";
+  const note = "Confirm who will review the pilot readiness checklist.";
+  const transcriptText =
+    "We agreed to send the readiness checklist to the operations lead.";
+  const interaction: Interaction = {
+    id,
+    organisationId,
+    companyId: null,
+    opportunityId: null,
+    contactId: null,
+    meetingId: null,
+    title: "Pilot readiness review",
+    interactionType: "face_to_face_meeting",
+    lifecycleStatus: "completed",
+    scheduledStartAt: null,
+    scheduledEndAt: null,
+    actualStartAt: startedAt,
+    actualEndAt: finishedAt,
+    timezone: "Australia/Sydney",
+    creationOrigin: "manual",
+    captureMethods: ["recording"],
+    intelligenceState: "not_ready",
+    recordingAvailable: true,
+    createdByUserId: userId,
+    callOutcome: null,
+    callDirection: null,
+    durationSeconds: 2700,
+    briefState: "not_generated",
+    briefGeneratedAt: null,
+    createdAt: startedAt,
+    updatedAt: finishedAt,
+  };
+  const workspace: ConversationWorkspaceResponse = {
+    exists: true,
+    interactionId: id,
+    organisationId,
+    ownerUserId: userId,
+    lockVersion: 1,
+    liveNotes: note,
+    enhancedNotes: null,
+    followUpDraft: null,
+    followUpReviewed: false,
+    generationFingerprint: null,
+    generationState: "not_started",
+    generationId: null,
+    generationTranscriptVersion: null,
+    generationPersonalNotesState: "not_included",
+    generationFailureCode: null,
+    generationRetryAvailable: false,
+    generationUpdateAvailable: false,
+    generationCompletedAt: null,
+    importedFromBrowserAt: null,
+    updatedAt: finishedAt,
+  };
+  const recording: RecordingSession = {
+    id: recordingId,
+    interactionId: id,
+    captureSessionId: "capture-proof",
+    recordingType: "live_audio_recording",
+    recordingSource: null,
+    lifecycleStatus: "completed",
+    consentState: "acknowledged",
+    startedAt,
+    stoppedAt: finishedAt,
+    durationSeconds: 2700,
+    expectedMimeType: "audio/webm",
+    finalMimeType: "audio/webm",
+    totalBytes: 512,
+    chunkCount: 1,
+    uploadCompletedAt: finishedAt,
+    transcriptionStatus: "completed",
+    transcriptionAttempts: 1,
+    failureCode: null,
+    autoIntelligenceStatus: "disabled",
+    sessionExpiresAt: finishedAt,
+    providerMode: "mock",
+    externalProcessing: false,
+    createdAt: startedAt,
+    updatedAt: finishedAt,
+  };
+  const transcript: RecordingTranscription = {
+    recordingId,
+    status: "completed",
+    transcriptVersionId: "recorded-version-proof",
+    transcriptId: null,
+    meetingId: null,
+    version: 1,
+    source: "recorded_audio",
+    language: "en-AU",
+    text: transcriptText,
+    segments: [],
+    completedAt: finishedAt,
+    safeMessage: "The final transcript is ready.",
+  };
+  const responses = new Map<string, object | null>([
+    [
+      "/api/v1/me",
+      { organisation: { id: organisationId }, user: { id: userId } },
+    ],
+    [
+      "/api/v1/beta/capabilities",
+      { featureFlags: { aiDebrief: true, recordingCapture: true } },
+    ],
+    [path, interaction],
+    [`${path}/personal-workspace`, workspace],
+    [`${path}/recordings`, [recording]],
+    [`${path}/recordings/${recordingId}/transcription`, transcript],
+    [`${path}/debrief/latest`, null],
+  ]);
+  const mutations: string[] = [];
+  await page.route("http://localhost:8000/api/v1/**", async (route) => {
+    const request = route.request();
+    const requestPath = new URL(request.url()).pathname;
+    if (request.method() !== "GET") mutations.push(requestPath);
+    if (request.method() === "GET" && responses.has(requestPath)) {
+      await route.fulfill({ json: responses.get(requestPath) });
+      return;
+    }
+    await route.fulfill({
+      status: 404,
+      json: { code: "not_found", message: "Not part of this test." },
+    });
+  });
+
+  await page.goto(`/conversations/${id}?view=review`);
+
+  const recordingSection = page.locator("#recording");
+  await expect(
+    recordingSection.getByRole("heading", { name: "Recording and transcript" }),
+  ).toBeVisible();
+  await expect(recordingSection.getByText(transcriptText)).toBeVisible();
+  const debrief = page.locator("#debrief");
+  await expect(
+    debrief.getByRole("button", { name: "Start personal notes" }),
+  ).toBeVisible();
+  expect(
+    await recordingSection.evaluate((section) => {
+      const debriefSection = document.getElementById("debrief");
+      return (
+        section.closest("details") === null &&
+        debriefSection !== null &&
+        Boolean(
+          section.compareDocumentPosition(debriefSection) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        )
+      );
+    }),
+  ).toBe(true);
+  const roughNotes = page.getByLabel("Your rough notes (original)");
+  await expect(roughNotes).toHaveCount(1);
+  await expect(roughNotes).toHaveValue(note);
+  await expect(page.getByText(/Review this recording manually/)).toBeVisible();
+  await expect(
+    page.getByPlaceholder("Write your enhanced notes here."),
+  ).toBeVisible();
+  await expect(
+    page.getByPlaceholder("Write your follow-up draft here."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Check status" })).toHaveCount(
+    0,
+  );
+  expect(mutations).toEqual([]);
+
+  if (process.env.CAPTURE_STANDALONE_RECORDING_REVIEW_SCREENSHOT === "1") {
+    await page.getByRole("main").screenshot({
+      path: "../../docs/07-sprints/assets/standalone-recording-review.png",
+      animations: "disabled",
+    });
+  }
 });

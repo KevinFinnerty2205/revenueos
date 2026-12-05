@@ -16,6 +16,7 @@ from revenueos.database import set_tenant_database_context
 from revenueos.errors import PublicAPIError
 from revenueos.interaction_contracts import InteractionComplete, InteractionCreate
 from revenueos.interaction_services import InteractionService
+from revenueos.models import Interaction
 from revenueos.operations import provision_organisation
 from revenueos.recording_contracts import RecordingCreateRequest, RecordingStartRequest
 from revenueos.recording_repositories import RecordingRepository
@@ -102,6 +103,18 @@ def test_postgresql_live_recording_start_and_completion_share_the_interaction_lo
                     assert await RecordingRepository(winner).get_interaction(
                         tenant.organisation_id, interaction_id, for_update=True
                     )
+                    await set_tenant_database_context(observer, tenant.organisation_id)
+                    assert (
+                        await observer.scalar(
+                            select(Interaction.id)
+                            .where(
+                                Interaction.organisation_id == tenant.organisation_id, Interaction.id == interaction_id
+                            )
+                            .with_for_update(read=True, key_share=True, nowait=True)
+                        )
+                        == interaction_id
+                    )
+                    await observer.rollback()
                     await set_tenant_database_context(loser, tenant.organisation_id)
                     loser_pid = await loser.scalar(select(func.pg_backend_pid()))
                     assert isinstance(loser_pid, int)
