@@ -30,9 +30,11 @@ const REVIEW_CONFLICT_FIELD_DETAILS = {
 export function ConversationNotesReview({
   controller,
   onApplyGeneratedVersion,
+  manualRecordingReview = false,
 }: {
   controller: ConversationWorkspaceController;
   onApplyGeneratedVersion: () => Promise<void>;
+  manualRecordingReview?: boolean;
 }) {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const workspace = controller.workspace;
@@ -188,6 +190,7 @@ export function ConversationNotesReview({
 
       <PostConversationDraftStatus
         workspace={workspace}
+        manualRecordingReview={manualRecordingReview}
         actionState={controller.generationActionState}
         actionError={controller.generationError}
         checking={controller.loading}
@@ -262,7 +265,11 @@ export function ConversationNotesReview({
             disabled={controller.loading}
             value={controller.values.enhancedNotes}
             aria-describedby="conversation-enhanced-notes-description"
-            placeholder="Enhanced notes will appear here when a private draft is ready."
+            placeholder={
+              manualRecordingReview
+                ? "Write your enhanced notes here."
+                : "Enhanced notes will appear here when a private draft is ready."
+            }
             onChange={(event) =>
               controller.setValues((current) => ({
                 ...current,
@@ -306,10 +313,11 @@ export function ConversationNotesReview({
           id="conversation-follow-up-description"
           className="mt-2 text-sm leading-6 text-amber-900"
         >
-          Private rough notes are not added automatically. Automatic transcript
-          drafts use transcript evidence only; debrief drafts use only items you
-          reviewed and accepted. Review every statement before copying or
-          exporting; Oryntela never sends it.
+          {manualRecordingReview
+            ? "Write your own draft or use the items you review and accept in Debrief. "
+            : "Private rough notes are not added automatically. Automatic transcript drafts use transcript evidence only; debrief drafts use only items you reviewed and accepted. "}
+          Review every statement before copying or exporting. Oryntela never
+          sends it.
         </p>
         <textarea
           id="conversation-follow-up-draft"
@@ -318,7 +326,11 @@ export function ConversationNotesReview({
           disabled={controller.loading}
           value={controller.values.followUpDraft}
           aria-describedby="conversation-follow-up-description"
-          placeholder="A transcript-supported follow-up draft will appear here when ready."
+          placeholder={
+            manualRecordingReview
+              ? "Write your follow-up draft here."
+              : "A transcript-supported follow-up draft will appear here when ready."
+          }
           onChange={(event) =>
             controller.setValues((current) => ({
               ...current,
@@ -408,6 +420,7 @@ function WorkspaceSaveStatus({
 
 export function PostConversationDraftStatus({
   workspace,
+  manualRecordingReview = false,
   actionState,
   actionError,
   checking = false,
@@ -419,6 +432,7 @@ export function PostConversationDraftStatus({
   onRefresh,
 }: {
   workspace: ConversationWorkspaceResponse;
+  manualRecordingReview?: boolean;
   actionState: WorkspaceGenerationActionState;
   actionError: string | null;
   checking?: boolean;
@@ -448,6 +462,8 @@ export function PostConversationDraftStatus({
     workspace.generationState === "ready" &&
     workspace.generationUpdateAvailable &&
     Boolean(workspace.generationId);
+  const manualReviewWithoutDraft =
+    manualRecordingReview && workspace.generationState === "not_started";
 
   return (
     <section
@@ -472,8 +488,9 @@ export function PostConversationDraftStatus({
       />
       {workspace.generationState === "not_started" ? (
         <p className="mt-2 text-sm leading-6 text-slate-700" role="status">
-          No automatic transcript version has been prepared yet. Saved rough
-          notes remain available above and are never replaced by generation.
+          {manualReviewWithoutDraft
+            ? "Review this recording manually. Your saved rough notes are available here."
+            : "No automatic transcript version has been prepared yet. Saved rough notes remain available above and are never replaced by generation."}
         </p>
       ) : null}
       {workspace.generationState === "pending" ||
@@ -554,14 +571,16 @@ export function PostConversationDraftStatus({
               : `Use generated version ${version ?? ""}`}
           </button>
         ) : null}
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={checking || actionPending || workspaceActionsDisabled}
-          onClick={onRefresh}
-        >
-          {checking ? checkingLabel : refreshLabel}
-        </button>
+        {!manualReviewWithoutDraft || refreshRequired ? (
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={checking || actionPending || workspaceActionsDisabled}
+            onClick={onRefresh}
+          >
+            {checking ? checkingLabel : refreshLabel}
+          </button>
+        ) : null}
       </div>
     </section>
   );

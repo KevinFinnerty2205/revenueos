@@ -133,10 +133,8 @@ class DebriefService:
         )
         short_phone_call = self._short_phone_call(interaction)
         max_questions = self._question_limit(interaction, request.capture_type)
-        start_context = await self.repository.normalised_start_context(
-            self.tenant.organisation_id,
-            self.tenant.user_id,
-            interaction,
+        recording = await self.repository.recording_transcript(
+            self.tenant.organisation_id, interaction_id, for_share=True
         )
         debrief = DebriefSession(
             id=session_id,
@@ -148,7 +146,7 @@ class DebriefService:
             question_count=1 if interaction.interaction_type == "phone_call" else 0,
             max_questions=max_questions,
             current_question_json=self.reasoning.opening_question(
-                gap_fill=start_context.get("directRecordingAvailable") is True,
+                gap_fill=recording is not None,
                 short_phone_call=short_phone_call,
             ).model_dump(mode="json", by_alias=False),
             safety_confirmed_at=now,
@@ -279,14 +277,11 @@ class DebriefService:
                 409,
             )
         interaction = await self._require_completed_interaction(interaction_id)
-        context = await self.repository.normalised_start_context(
+        context, recording_version_id = await self.repository.normalised_start_context(
             self.tenant.organisation_id,
             self.tenant.user_id,
             interaction,
-            include_reconciliation_text=True,
         )
-        recording_text_value = context.pop("_recordingReconciliationText", None)
-        recording_text = recording_text_value if isinstance(recording_text_value, str) else None
         await self.beta.reserve_generation()
         if self.structured_reasoning.uses_external_provider:
             await self.beta.reserve_provider_request()
@@ -317,6 +312,14 @@ class DebriefService:
         debrief = record.debrief_session
         if debrief.lifecycle_status != "processing":
             return await self._response(record)
+        recording = (
+            await self.repository.recording_transcript(
+                self.tenant.organisation_id, interaction_id, version_id=recording_version_id, for_share=True
+            )
+            if recording_version_id is not None
+            else None
+        )
+        recording_text = recording[1] if recording is not None else None
         eligible_items = [
             item
             for item in extraction.items
@@ -586,7 +589,7 @@ class DebriefService:
             interaction_id,
         )
         interaction = await self._require_completed_interaction(interaction_id)
-        context = await self.repository.normalised_start_context(
+        context, recording_version_id = await self.repository.normalised_start_context(
             self.tenant.organisation_id,
             self.tenant.user_id,
             interaction,
@@ -628,6 +631,23 @@ class DebriefService:
         debrief = record.debrief_session
         if debrief.lifecycle_status != "processing":
             return await self._response(record)
+        if (
+            recording_version_id is not None
+            and await self.repository.recording_transcript(
+                self.tenant.organisation_id, interaction_id, version_id=recording_version_id, for_share=True
+            )
+            is None
+        ):
+            next_question = self.reasoning.next_question(
+                interaction_type=interaction.interaction_type,
+                capture_type=capture_type,
+                answers=answers,
+                asked_targets=asked_targets,
+                question_count=question_count,
+                max_questions=max_questions,
+                brief_questions=brief_questions,
+                marker_targets=tuple(cast(list[str], context["markerTargets"])),
+            )
         if next_question.status == "ask":
             debrief.question_count += 1
         debrief.lifecycle_status = "collecting"

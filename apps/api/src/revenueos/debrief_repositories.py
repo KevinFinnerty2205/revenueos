@@ -14,6 +14,7 @@ from revenueos.models import (
     CompanyKnowledgeSource,
     DebriefSession,
     DebriefTurn,
+    Evidence,
     EvidenceFragment,
     Interaction,
     InteractionIntelligenceSnapshot,
@@ -22,6 +23,8 @@ from revenueos.models import (
     Opportunity,
     PreInteractionBrief,
     ProvisionalSignal,
+    RecordingConsent,
+    RecordingSession,
     RevenueBrainInsight,
     RevenueBrainInteractionSnapshot,
     RevenueBrainSnapshot,
@@ -281,10 +284,8 @@ class DebriefRepository:
         organisation_id: UUID,
         user_id: UUID,
         interaction: Interaction,
-        *,
-        include_reconciliation_text: bool = False,
-    ) -> dict[str, object]:
-        """Return bounded context, with transcript text only for trusted reconciliation."""
+    ) -> tuple[dict[str, object], UUID | None]:
+        """Return bounded context and the recording version used to derive it."""
 
         brief = await self.session.scalar(
             select(PreInteractionBrief)
@@ -339,7 +340,9 @@ class DebriefRepository:
             if interaction.opportunity_id is not None
             else None
         )
-        recording_context = await self._recording_context(organisation_id, interaction.id)
+        recording_version_id, recording_coverage, marker_targets = await self._recording_context(
+            organisation_id, interaction.id
+        )
         approved_knowledge = list(
             (
                 await self.session.scalars(
@@ -406,31 +409,79 @@ class DebriefRepository:
                 brain_insight.content_json if brain_insight is not None else None
             ),
             "previousValidatedReportedIntelligence": reported.content_json if reported is not None else None,
-            "directRecordingAvailable": recording_context[0],
-            "directRecordingCoverage": list(recording_context[1]),
-            "markerTargets": list(recording_context[2]),
+            "directRecordingAvailable": recording_version_id is not None,
+            "directRecordingCoverage": list(recording_coverage),
+            "markerTargets": list(marker_targets),
         }
-        if include_reconciliation_text and recording_context[3] is not None:
-            context["_recordingReconciliationText"] = recording_context[3]
-        return context
+        return context, recording_version_id
+
+    async def recording_transcript(
+        self,
+        organisation_id: UUID,
+        interaction_id: UUID,
+        *,
+        version_id: UUID | None = None,
+        for_share: bool = False,
+    ) -> tuple[UUID, str] | None:
+        statement = (
+            select(TranscriptVersion.id, TranscriptVersion.raw_text)
+            .join(
+                RecordingSession,
+                and_(
+                    RecordingSession.organisation_id == TranscriptVersion.organisation_id,
+                    RecordingSession.interaction_id == TranscriptVersion.interaction_id,
+                    RecordingSession.id == TranscriptVersion.recording_session_id,
+                    RecordingSession.transcript_version_id == TranscriptVersion.id,
+                    RecordingSession.transcript_evidence_id == TranscriptVersion.evidence_id,
+                ),
+            )
+            .join(
+                RecordingConsent,
+                and_(
+                    RecordingConsent.organisation_id == RecordingSession.organisation_id,
+                    RecordingConsent.interaction_id == RecordingSession.interaction_id,
+                    RecordingConsent.recording_session_id == RecordingSession.id,
+                    RecordingConsent.user_id == RecordingSession.created_by_user_id,
+                ),
+            )
+            .join(
+                Evidence,
+                and_(
+                    Evidence.organisation_id == TranscriptVersion.organisation_id,
+                    Evidence.interaction_id == TranscriptVersion.interaction_id,
+                    Evidence.id == TranscriptVersion.evidence_id,
+                ),
+            )
+            .where(
+                TranscriptVersion.organisation_id == organisation_id,
+                TranscriptVersion.interaction_id == interaction_id,
+                TranscriptVersion.status == "final",
+                TranscriptVersion.deleted_at.is_(None),
+                RecordingSession.lifecycle_status == "completed",
+                RecordingSession.consent_state == "acknowledged",
+                RecordingSession.deleted_at.is_(None),
+                RecordingConsent.user_attested_authority.is_(True),
+                Evidence.evidence_type == "transcript",
+                Evidence.lifecycle_status == "available",
+                Evidence.deleted_at.is_(None),
+            )
+        )
+        if version_id is not None:
+            statement = statement.where(TranscriptVersion.id == version_id)
+        else:
+            statement = statement.order_by(TranscriptVersion.created_at.desc(), TranscriptVersion.id.desc()).limit(1)
+        if for_share:
+            # Keep deletion from passing this authority check before the Debrief result is saved.
+            statement = statement.with_for_update(of=RecordingSession, read=True)
+        row = (await self.session.execute(statement)).one_or_none()
+        return (row[0], row[1]) if row is not None and row[1].strip() else None
 
     async def _recording_context(
         self,
         organisation_id: UUID,
         interaction_id: UUID,
-    ) -> tuple[bool, tuple[str, ...], tuple[str, ...], str | None]:
-        transcript = await self.session.scalar(
-            select(TranscriptVersion.raw_text)
-            .where(
-                TranscriptVersion.organisation_id == organisation_id,
-                TranscriptVersion.interaction_id == interaction_id,
-                TranscriptVersion.recording_session_id.is_not(None),
-                TranscriptVersion.status == "final",
-                TranscriptVersion.deleted_at.is_(None),
-            )
-            .order_by(TranscriptVersion.created_at.desc(), TranscriptVersion.id.desc())
-            .limit(1)
-        )
+    ) -> tuple[UUID | None, tuple[str, ...], tuple[str, ...]]:
+        recording = await self.recording_transcript(organisation_id, interaction_id)
         marker_values = list(
             (
                 await self.session.scalars(
@@ -451,8 +502,9 @@ class DebriefRepository:
             "requested_material": "action_item",
         }
         marker_targets = tuple(sorted({marker_map.get(value, value) for value in marker_values}))
-        if not isinstance(transcript, str) or not transcript.strip():
-            return False, (), marker_targets, None
+        if recording is None:
+            return None, (), marker_targets
+        version_id, transcript = recording
         normalised = transcript.casefold()
         target_terms = {
             "action_item": ("send", "follow up", "action", "owner"),
@@ -468,7 +520,7 @@ class DebriefRepository:
             "timeline": ("timeline", "deadline", "date", "quarter"),
         }
         supported = tuple(target for target, terms in target_terms.items() if any(term in normalised for term in terms))
-        return True, supported, marker_targets, transcript
+        return version_id, supported, marker_targets
 
     async def intelligence_for_session(
         self,

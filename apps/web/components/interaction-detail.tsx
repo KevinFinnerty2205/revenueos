@@ -194,6 +194,22 @@ function InteractionDetailSession({
 
   const isActive = interaction.lifecycleStatus === "in_progress";
   const isCompleted = interaction.lifecycleStatus === "completed";
+  const reviewStandaloneRecording =
+    isCompleted &&
+    interaction.interactionType === "face_to_face_meeting" &&
+    interaction.meetingId === null &&
+    interaction.recordingAvailable;
+  const browserRecording = (
+    <BetaFeatureGate feature="recordingCapture">
+      <RecordingFoundation
+        interactionId={interaction.id}
+        interactionType={interaction.interactionType}
+        lifecycleStatus={interaction.lifecycleStatus}
+        reviewOnly={reviewStandaloneRecording}
+        showLiveNotes={false}
+      />
+    </BetaFeatureGate>
+  );
   const companionLabel =
     interaction.lifecycleStatus === "planned"
       ? "Prepare and start"
@@ -418,8 +434,15 @@ function InteractionDetailSession({
                 </>
               ) : null}
               {isCompleted ? (
-                <a className="primary-button" href="#enhanced-notes">
-                  Review notes and follow-up
+                <a
+                  className="primary-button"
+                  href={
+                    reviewStandaloneRecording ? "#recording" : "#enhanced-notes"
+                  }
+                >
+                  {reviewStandaloneRecording
+                    ? "Review recording and notes"
+                    : "Review notes and follow-up"}
                 </a>
               ) : null}
               {interaction.interactionType === "online_meeting" &&
@@ -473,11 +496,17 @@ function InteractionDetailSession({
           ) : null}
         </section>
       ) : null}
+      {reviewStandaloneRecording ? (
+        <div className="mt-6 scroll-mt-6" id="recording">
+          {browserRecording}
+        </div>
+      ) : null}
       {isCompleted ? (
         <div className="mt-6 scroll-mt-6" id="enhanced-notes">
           <ConversationNotesReview
             controller={personalWorkspace}
             onApplyGeneratedVersion={applyGeneratedVersion}
+            manualRecordingReview={reviewStandaloneRecording}
           />
         </div>
       ) : null}
@@ -561,39 +590,34 @@ function InteractionDetailSession({
           <p className="mt-2 text-sm leading-6 text-slate-600">
             Add only authorised source material that helps complete the review.
           </p>
-          <div className="mt-5" id="recording">
-            {interaction.interactionType === "online_meeting" ? (
-              <OnlineMeetingCapture
-                interaction={interaction}
-                onTranscriptImported={(result) => {
-                  if (
-                    !sessionActive.current ||
-                    result.interactionId !== interactionId
-                  ) {
-                    return;
-                  }
-                  setInteraction((current) =>
-                    current?.id === interactionId
-                      ? { ...current, meetingId: result.meetingId }
-                      : current,
-                  );
-                }}
-              />
-            ) : interaction.interactionType === "phone_call" ? (
-              <BetaFeatureGate feature="recordingCapture">
-                <ImportedCallRecording interactionId={interaction.id} />
-              </BetaFeatureGate>
-            ) : (
-              <BetaFeatureGate feature="recordingCapture">
-                <RecordingFoundation
-                  interactionId={interaction.id}
-                  interactionType={interaction.interactionType}
-                  lifecycleStatus={interaction.lifecycleStatus}
-                  showLiveNotes={false}
+          {!reviewStandaloneRecording ? (
+            <div className="mt-5" id="recording">
+              {interaction.interactionType === "online_meeting" ? (
+                <OnlineMeetingCapture
+                  interaction={interaction}
+                  onTranscriptImported={(result) => {
+                    if (
+                      !sessionActive.current ||
+                      result.interactionId !== interactionId
+                    ) {
+                      return;
+                    }
+                    setInteraction((current) =>
+                      current?.id === interactionId
+                        ? { ...current, meetingId: result.meetingId }
+                        : current,
+                    );
+                  }}
                 />
-              </BetaFeatureGate>
-            )}
-          </div>
+              ) : interaction.interactionType === "phone_call" ? (
+                <BetaFeatureGate feature="recordingCapture">
+                  <ImportedCallRecording interactionId={interaction.id} />
+                </BetaFeatureGate>
+              ) : (
+                browserRecording
+              )}
+            </div>
+          ) : null}
           {interaction.interactionType !== "phone_call" ? (
             <div className="mt-6" id="visual-evidence">
               <BetaFeatureGate feature="visualEvidence">

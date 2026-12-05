@@ -301,8 +301,16 @@ New in-person conversations use the same linked Meeting and final-transcript
 pipeline as online conversations. The link is stable from creation through
 capture and review, including when the conversation has no schedule, account or
 opportunity. The existing rules for meeting-linked type changes and lifecycle
-updates apply. Earlier in-person conversations that have no Meeting link retain
-their authorised recording transcript and support manual recording-aware Debrief.
+updates apply. For earlier in-person conversations without a Meeting link,
+Review & follow-up displays the authorised recording and transcript. These
+conversations use manual review and support recording-aware Debrief. Private
+rough notes and follow-up stay editable in the same workspace.
+
+Debrief uses the current final transcript only while the recording remains
+eligible and has verified consent. Requesting recording deletion removes it
+from Debrief's evidence as soon as the recording enters deletion, even when
+storage cleanup needs a retry. Debrief rechecks the recording after extraction
+before corroborating any items.
 
 Uvicorn access logs are disabled in local, CI and production start commands because
 their default format includes query strings. The existing structured HTTP log retains
