@@ -199,13 +199,18 @@ function InteractionDetailSession({
     interaction.interactionType === "face_to_face_meeting" &&
     interaction.meetingId === null &&
     interaction.recordingAvailable;
+  const showRecordingReview =
+    reviewStandaloneRecording ||
+    (isCompleted &&
+      interaction.interactionType === "online_meeting" &&
+      interaction.recordingAvailable);
   const browserRecording = (
     <BetaFeatureGate feature="recordingCapture">
       <RecordingFoundation
         interactionId={interaction.id}
         interactionType={interaction.interactionType}
         lifecycleStatus={interaction.lifecycleStatus}
-        reviewOnly={reviewStandaloneRecording}
+        reviewOnly={showRecordingReview}
         showLiveNotes={false}
       />
     </BetaFeatureGate>
@@ -496,7 +501,7 @@ function InteractionDetailSession({
           ) : null}
         </section>
       ) : null}
-      {reviewStandaloneRecording ? (
+      {showRecordingReview ? (
         <div className="mt-6 scroll-mt-6" id="recording">
           {browserRecording}
         </div>
@@ -591,7 +596,10 @@ function InteractionDetailSession({
             Add only authorised source material that helps complete the review.
           </p>
           {!reviewStandaloneRecording ? (
-            <div className="mt-5" id="recording">
+            <div
+              className="mt-5"
+              id={showRecordingReview ? undefined : "recording"}
+            >
               {interaction.interactionType === "online_meeting" ? (
                 <OnlineMeetingCapture
                   interaction={interaction}

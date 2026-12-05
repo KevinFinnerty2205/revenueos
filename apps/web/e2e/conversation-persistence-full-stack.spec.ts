@@ -628,12 +628,14 @@ async function verifyRecordingReview(
     expect(transcriptResponse.ok()).toBeTruthy();
     const transcript =
       (await transcriptResponse.json()) as RecordingTranscription;
+    const expectedTranscript =
+      "Mock customer interaction transcript captured for deterministic testing.";
     expect(transcript).toMatchObject({
       recordingId: recording.id,
       meetingId: conversation.meetingId,
       status: "completed",
       source: "recorded_audio",
-      text: "Mock customer interaction transcript captured for deterministic testing.",
+      text: expectedTranscript,
     });
     expect(transcript.transcriptVersionId).toBeTruthy();
 
@@ -683,6 +685,30 @@ async function verifyRecordingReview(
     await expect(
       reopened.getByLabel("Your rough notes (original)"),
     ).toHaveValue(originalNote);
+    if (scenario.interactionType === "online_meeting") {
+      const recordingReview = reopened.getByRole("region", {
+        name: "Recording and transcript",
+      });
+      await expect(
+        recordingReview.getByText(expectedTranscript, { exact: true }),
+      ).toBeVisible();
+      await expect(
+        recordingReview.getByRole("button", {
+          name: /start recording|start microphone capture/i,
+        }),
+      ).toHaveCount(0);
+      await expect(
+        reopened.getByText(
+          /Companion records meeting audio only when you start capture/,
+        ),
+      ).toBeVisible();
+      if (process.env.CAPTURE_ONLINE_RECORDING_REVIEW_SCREENSHOT === "1") {
+        await reopened.screenshot({
+          path: "../../docs/07-sprints/assets/online-recording-transcript-review.png",
+          animations: "disabled",
+        });
+      }
+    }
   } finally {
     await page.close();
     if (independentView) await independentView.close();
