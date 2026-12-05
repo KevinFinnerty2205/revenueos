@@ -2,7 +2,8 @@
 
 - Status: healthy synthetic-only production; all paid/external/customer-data actions blocked pending owner approval
 - Current production baseline: `cf9c1dd885f85c444714ebee4182aebb1b9d1fef`; deploy only the immutable post-review merge SHA recorded in the launch evidence
-- Required and deployed migration head: `0078_private_note_draft_sources`
+- Deployed migration head: `0078_private_note_draft_sources`
+- Repository migration head for the next release: `0079_recording_claim_expiry`
 - Owner/on-call: Kevin (owner-operated V1; use the controlled operational address, not personal details in public records)
 - Customer data: none; WO-045 must pass before onboarding
 
@@ -219,10 +220,10 @@ Stripe-hosted Checkout/portal surfaces; Oryntela does not claim PCI certificatio
 Before every release:
 
 1. Record commit SHA, migration head, operator/change reference and rollback release. Confirm required CI and secret/dependency audits pass.
-2. Confirm a recent recoverable database backup and last restore result. If a migration is not backwards-compatible with the last app release, stop worker claims and schedule downtime.
+2. Confirm a recent recoverable database backup and last restore result. If a migration is not backwards-compatible with the last app release, stop worker claims and schedule downtime. For the first release with `0079_recording_claim_expiry`, stop the previous worker before starting the new one. Its unfinished recordings can then be claimed safely by the new worker.
 3. Run `alembic current` and verify the source state. Never edit `alembic_version` manually.
 4. Let PRE_DEPLOY run once using the migration credential. App Platform must use the explicit shell wrapper `/bin/sh -c 'alembic upgrade head && revenueos-operations deployment-database-preflight --runtime-role revenueos_runtime'`; a bare `&&` run command is passed to Alembic as an argument instead of chaining the audit. The second command uses only the migration connection and the non-secret expected role name; it never receives the runtime password.
-5. Verify `alembic current` is `0078_private_note_draft_sources`; run `alembic check`; then run the broader `revenueos-operations production-preflight` from the release image. Require `terms_acceptance_release=pass`. Before real customer data, also require `paid_customer_resilience_gate=pass`, backed by a fresh capacity/resilience review and explicit owner approval of the resulting production cost. A draft release or the downsized pre-launch profile must keep the overall result blocked.
+5. Verify `alembic current` matches the migration head recorded for the candidate. Run `alembic check` and the broader `revenueos-operations production-preflight` from the release image. Require `terms_acceptance_release=pass`. Before real customer data, also require `paid_customer_resilience_gate=pass`, backed by a fresh capacity/resilience review and explicit owner approval of the resulting production cost. A draft release or the downsized pre-launch profile must keep the overall result blocked.
 6. Deploy the API and require `/health/live` = 200 and `/health/ready` = 200 before traffic. Start the exact same release's single worker and require its private liveness probe. Deploy web and require `/health/ready` = 200.
 7. Run the synthetic smoke matrix below. Inspect safe error rate/restarts and queue summaries before marking the release healthy.
 

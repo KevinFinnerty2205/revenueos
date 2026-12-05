@@ -9951,6 +9951,7 @@ class RecordingSession(TimestampMixin, Base):
     transcription_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     transcription_request_id: Mapped[str | None] = mapped_column(String(255))
     transcription_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    transcription_claim_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     transcription_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     transcript_version_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(as_uuid=True))
     failure_code: Mapped[str | None] = mapped_column(String(100))

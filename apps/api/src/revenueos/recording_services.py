@@ -792,6 +792,7 @@ class RecordingService:
             return RecordingDeleteResponse(id=recording.id, deleted=True, retry_required=False)
         if recording.lifecycle_status != "deleting":
             recording.lifecycle_status = transition_recording(recording.lifecycle_status, "deleting")
+        recording.transcription_claim_expires_at = None
         # Make the revocation durable and release the recording row lock before
         # waiting for the process-local progressive persistence fence.
         await self._commit("Recording deletion could not be started.", refresh=recording)

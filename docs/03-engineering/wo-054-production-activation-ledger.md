@@ -6,7 +6,7 @@
 - Latest owner build-only boundary: 24 October 2026 (Australia/Sydney)
 - Latest production deployment evidence: 15 November 2026 (Australia/Sydney)
 - Pre-gate main baseline: `4facc04`
-- Current repository migration head: `0078_private_note_draft_sources`
+- Current repository migration head: `0079_recording_claim_expiry`
 - Deployed release: `d46cf5badaf466e0fd294701a8f7d253701594ea`
 - Deployed migration head: `0078_private_note_draft_sources`
 - State: downsized synthetic-only production healthy; Stripe live configuration bound and verified;

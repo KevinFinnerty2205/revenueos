@@ -24,8 +24,8 @@ setup, operation, cost and recovery evidence; neither is production-data
 approval.
 
 WO-039C added a conditional supervised real-data path through its then-current
-Alembic head. The repository has since advanced to `0078_private_note_draft_sources`;
-that does not widen the activation approval. Before any named partner,
+Alembic head. The repository now expects `0079_recording_claim_expiry`.
+Production rollout requires separate approval. Before any named partner,
 run the [real-data production preflight and lifecycle runbook](real-data-operations.md)
 and satisfy its Clerk, runtime-role/RLS, encrypted backup/restore, support, legal,
 provider and feature-profile gates. Unsupervised and commercial beta remain blocked.

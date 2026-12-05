@@ -410,6 +410,91 @@ describe("PostInteractionCapture", () => {
     ).toBe("session-1");
   });
 
+  it("keeps the final answer read-only while saving and editable after a failed save", async () => {
+    const original = "  The customer confirmed the review.  ";
+    const revised = "The customer confirmed the review for Friday.";
+    const initial = session();
+    const firstSave = deferred<Response>();
+    const retrySave = deferred<Response>();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response(initial, 201))
+      .mockReturnValueOnce(firstSave.promise)
+      .mockReturnValueOnce(retrySave.promise);
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <PostInteractionCapture
+        interactionId="interaction-1"
+        interactionType="presentation"
+      />,
+    );
+    await screen.findByRole("button", { name: "Start personal notes" });
+    fireEvent.click(screen.getByRole("checkbox", { name: /safely stopped/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Start personal notes" }),
+    );
+    const editor = await screen.findByLabelText("Your answer");
+    fireEvent.change(editor, { target: { value: original } });
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    expect(editor).toHaveAttribute("readonly");
+    expect(screen.getByRole("status")).toHaveTextContent("Saving answer…");
+    expect(editor).toHaveValue(original);
+
+    firstSave.resolve(response({ message: "Please try saving again." }, 503));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Please try saving again.",
+    );
+    expect(editor).not.toHaveAttribute("readonly");
+    expect(editor).toHaveValue(original);
+    fireEvent.change(editor, { target: { value: revised } });
+    fireEvent.click(screen.getByRole("button", { name: "Save answer" }));
+    expect(editor).toHaveAttribute("readonly");
+    expect(editor).toHaveValue(revised);
+
+    retrySave.resolve(
+      response(
+        session({
+          questionCount: 1,
+          currentQuestion: {
+            status: "complete",
+            question: null,
+            reason: "The reported evidence is sufficient for review.",
+            target: null,
+            priority: null,
+          },
+          canFinish: true,
+          turns: [
+            {
+              id: "turn-1",
+              turnNumber: 1,
+              question: initial.currentQuestion!,
+              answerText: revised,
+              inputMode: "text",
+              createdAt: "2026-08-14T01:01:00Z",
+            },
+          ],
+        }),
+      ),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: "Review captured evidence" }),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("Your answer")).not.toBeInTheDocument();
+    expect(screen.getByText(revised)).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      expect.stringMatching(/\/session-1\/response$/),
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining(JSON.stringify(revised)),
+      }),
+    );
+  });
+
   it("rejects a voice response that swaps to another private session", async () => {
     const key = "revenueos:post-interaction-capture:interaction-1";
     const foreignAnswer = "Foreign voice transcript must never be shown.";

@@ -317,7 +317,7 @@ class RecordingRepository:
         )
         return list(result.all())
 
-    async def transcribing_count(self, organisation_id: UUID) -> int:
+    async def transcribing_count(self, organisation_id: UUID, now: datetime) -> int:
         return int(
             await self.session.scalar(
                 select(func.count())
@@ -325,6 +325,7 @@ class RecordingRepository:
                 .where(
                     RecordingSession.organisation_id == organisation_id,
                     RecordingSession.lifecycle_status == "transcribing",
+                    RecordingSession.transcription_claim_expires_at > now,
                     RecordingSession.deleted_at.is_(None),
                 )
             )

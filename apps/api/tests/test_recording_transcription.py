@@ -3,8 +3,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import tempfile
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -17,6 +19,7 @@ from httpx import Response
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from revenueos import recording_worker
 from revenueos.ai_mock_provider import DeterministicMockAIProvider
 from revenueos.ai_provider_contracts import (
     AIDebriefEvidenceProviderInput,
@@ -33,6 +36,7 @@ from revenueos.models import (
     AIJob,
     AIUsageCounter,
     BetaSystemEvent,
+    ConversationDraftGeneration,
     LiveInteractionSession,
     ProvisionalSignal,
     RecordingChunk,
@@ -43,11 +47,12 @@ from revenueos.models import (
     TranscriptSegment,
     TranscriptVersion,
 )
+from revenueos.post_conversation_drafts import DraftOwnerScope, PostConversationDraftWorkerService
 from revenueos.recording_contracts import RecordingTranscriptionResult
 from revenueos.recording_lifecycle import transition_recording
 from revenueos.recording_maintenance import reconcile_recording_storage
 from revenueos.recording_storage import PrivateObjectStorageError, create_recording_storage
-from revenueos.recording_worker import RecordingWorkerService
+from revenueos.recording_worker import ClaimedRecording, RecordingChunkSource, RecordingWorkerService
 from revenueos.transcription_provider import (
     DeterministicMockTranscriptionProvider,
     OpenAITranscriptionProvider,
@@ -1407,6 +1412,194 @@ def test_recording_worker_retries_durably_without_double_charging_minutes(
             await engine.dispose()
 
     assert asyncio.run(exercise()) == (2, 2, "completed", 2)
+
+
+def _queue_recording_for_recovery(client: TestClient, title: str) -> UUID:
+    meeting = create_meeting(client, title=title)
+    interaction_id = str(meeting["interactionId"])
+    recording_id = str(_create_recording(client, interaction_id)["id"])
+    _start(client, interaction_id, recording_id)
+    _stop(client, interaction_id, recording_id, duration_seconds=120)
+    _upload_chunk(
+        client,
+        interaction_id,
+        recording_id,
+        0,
+        b"\x1aE\xdf\xa3MOCK_TRANSCRIPT:Customer approved the recovered proposal.",
+    )
+    finalised = _finalize(client, interaction_id, recording_id, last_sequence_number=0, duration_seconds=120)
+    assert isinstance(finalised, Response) and finalised.status_code == 200
+    completed = client.post(f"/api/v1/interactions/{interaction_id}/complete", json={})
+    assert completed.status_code == 200, completed.text
+    return UUID(recording_id)
+
+
+@pytest.mark.parametrize("legacy_claim", [False, True], ids=["expired-lease", "legacy-no-lease"])
+def test_abandoned_recording_claim_recovers_once_and_keeps_the_original_minute_charge(
+    recording_client: TestClient, legacy_claim: bool
+) -> None:
+    recording_id = _queue_recording_for_recovery(recording_client, "Recover synthetic transcription")
+    settings = recording_settings(
+        feature_auto_generate_intelligence_after_transcription=True,
+        private_beta_max_simultaneous_transcriptions=1,
+        private_beta_transcription_retries=2,
+    )
+    late_result = RecordingTranscriptionResult(
+        text="Superseded attempt output.",
+        segments=(),
+        provider_name="mock",
+        provider_request_id="superseded-attempt",
+        duration_seconds=120,
+    )
+
+    async def exercise() -> None:
+        engine = create_async_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            original = RecordingWorkerService(factory, settings)
+            restarted = RecordingWorkerService(factory, settings)
+            first = await original.claim_next(PRIMARY_ORGANISATION_ID)
+            assert first is not None and first.attempt == 1
+            assert await restarted.claim_next(PRIMARY_ORGANISATION_ID) is None
+
+            async with factory() as session, session.begin():
+                recording = await session.get(RecordingSession, recording_id)
+                assert recording is not None
+                expired_at = datetime.now(UTC) - timedelta(days=2)
+                recording.session_expires_at = expired_at
+                recording.transcription_claim_expires_at = None if legacy_claim else expired_at
+
+            # A stuck worker can no longer reserve, publish or fail even before the recording is reclaimed.
+            assert await original._reserve_external_request(first) is False
+            assert await original._persist_result(first, late_result) is None
+            await original._record_failure(first, "superseded_attempt", retryable=False)
+            assert await restarted.discover_eligible_organisations() == [PRIMARY_ORGANISATION_ID]
+            second = await restarted.claim_next(PRIMARY_ORGANISATION_ID)
+            assert second is not None and second.recording_id == recording_id and second.attempt == 2
+            assert await original._persist_result(first, late_result) is None
+            await original._record_failure(first, "superseded_attempt", retryable=False)
+
+            await restarted.process(second)
+            assert await restarted.run_once() is False
+            scope = DraftOwnerScope(PRIMARY_ORGANISATION_ID, PRIMARY_USER_ID)
+            drafts = PostConversationDraftWorkerService(factory, settings)
+            assert await drafts.ensure_final_generations(scope) == 1
+            assert await drafts.ensure_final_generations(scope) == 0
+            async with factory() as session:
+                recording = await session.get(RecordingSession, recording_id)
+                usage = (await session.scalars(select(RecordingUsageCounter))).one()
+                version = (
+                    await session.scalars(
+                        select(TranscriptVersion).where(TranscriptVersion.recording_session_id == recording_id)
+                    )
+                ).one()
+                draft = (await session.scalars(select(ConversationDraftGeneration))).one()
+                assert recording is not None
+                assert recording.lifecycle_status == "completed"
+                assert recording.transcription_claim_expires_at is None
+                assert recording.auto_intelligence_status == "requested"
+                assert usage.transcription_minutes == 2
+                assert version.status == "final" and version.raw_text == "Customer approved the recovered proposal."
+                assert draft.user_id == PRIMARY_USER_ID
+                assert draft.transcript_version_id == version.id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_exhausted_abandoned_recording_claim_fails_and_unblocks_later_recordings(recording_client: TestClient) -> None:
+    first_id = _queue_recording_for_recovery(recording_client, "Exhausted recording")
+    second_id = _queue_recording_for_recovery(recording_client, "Recording queued behind expired claim")
+    settings = recording_settings(private_beta_max_simultaneous_transcriptions=1, private_beta_transcription_retries=1)
+
+    async def exercise() -> None:
+        engine = create_async_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            original = RecordingWorkerService(factory, settings)
+            claim = await original.claim_next(PRIMARY_ORGANISATION_ID)
+            assert claim is not None and claim.recording_id == first_id and claim.attempt == 1
+            assert await original.claim_next(PRIMARY_ORGANISATION_ID) is None
+            async with factory() as session, session.begin():
+                abandoned = await session.get(RecordingSession, first_id)
+                assert abandoned is not None
+                abandoned.transcription_claim_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+
+            restarted = RecordingWorkerService(factory, settings)
+            assert await restarted.run_once() is True
+            assert await restarted.run_once() is False
+            async with factory() as session:
+                abandoned = await session.get(RecordingSession, first_id)
+                following = await session.get(RecordingSession, second_id)
+                version = (await session.scalars(select(TranscriptVersion))).one()
+                assert abandoned is not None and following is not None
+                assert abandoned.lifecycle_status == "failed"
+                assert abandoned.failure_code == "transcription_attempts_exhausted"
+                assert abandoned.transcription_claim_expires_at is None
+                assert abandoned.transcription_attempts == 1
+                assert following.lifecycle_status == "completed"
+                assert version.recording_session_id == second_id
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_recording_assembly_removes_the_incomplete_private_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first_chunk = b"\x1aE\xdf\xa3synthetic audio"
+    monkeypatch.setattr(
+        recording_worker,
+        "tempfile",
+        SimpleNamespace(NamedTemporaryFile=partial(tempfile.NamedTemporaryFile, dir=tmp_path)),
+    )
+
+    async def exercise() -> None:
+        waiting_for_chunk = asyncio.Event()
+
+        class WaitingStorage(LocalVisualStorage):
+            async def read(self, storage_key: str) -> bytes:
+                if storage_key == "first":
+                    return first_chunk
+                waiting_for_chunk.set()
+                await asyncio.Event().wait()
+                raise AssertionError("The pending chunk should never return")
+
+        engine = create_async_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+        try:
+            worker = RecordingWorkerService(
+                async_sessionmaker(engine), recording_settings(), storage=WaitingStorage(str(tmp_path))
+            )
+            claim = ClaimedRecording(
+                organisation_id=PRIMARY_ORGANISATION_ID,
+                recording_id=uuid4(),
+                interaction_id=uuid4(),
+                user_id=PRIMARY_USER_ID,
+                mime_type="audio/webm",
+                language="en-AU",
+                duration_seconds=60,
+                total_bytes=len(first_chunk) + 1,
+                recording_type="live_audio_recording",
+                attempt=1,
+                claim_expires_at=datetime.now(UTC) + timedelta(minutes=10),
+            )
+            chunks = [
+                RecordingChunkSource(0, len(first_chunk), hashlib.sha256(first_chunk).hexdigest(), "first"),
+                RecordingChunkSource(1, 1, "0" * 64, "pending"),
+            ]
+            assembly = asyncio.create_task(worker._assemble(claim, chunks))
+            await asyncio.wait_for(waiting_for_chunk.wait(), timeout=5)
+            assert len(list(tmp_path.glob("revenueos-recording-*"))) == 1
+            assembly.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await assembly
+            assert list(tmp_path.iterdir()) == []
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 def test_recording_worker_rejects_malformed_provider_output_without_a_transcript(
