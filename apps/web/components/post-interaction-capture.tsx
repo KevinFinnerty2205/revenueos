@@ -596,7 +596,7 @@ function StatefulPostInteractionCapture({
             {interactionType === "phone_call"
               ? "Your original notes and answers are preserved even if later processing fails. Oryntela did not record or monitor the call."
               : interactionType === "online_meeting"
-                ? "Your original notes and answers are preserved even if later processing fails. Oryntela did not join, record or monitor the meeting."
+                ? "Your original notes and answers are preserved even if later processing fails. Companion records meeting audio only when you start capture."
                 : `Your notes for this ${humanise(interactionType).toLowerCase()} stay separate from enhanced notes. You review any evidence before it is added to shared intelligence.`}
           </p>
         </div>

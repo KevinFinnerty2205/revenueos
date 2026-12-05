@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import type {
   Interaction,
@@ -622,7 +623,21 @@ describe("InteractionDetail", () => {
     ).toBe(false);
   });
 
-  it("keeps the recording transcript and a single rough-note editor in completed review", async () => {
+  it.each([
+    {
+      kind: "linked in-person",
+      interactionType: "face_to_face_meeting",
+      recordingHeading: "Record interaction",
+      directReview: false,
+    },
+    {
+      kind: "linked online",
+      interactionType: "online_meeting",
+      recordingHeading: "Recording and transcript",
+      directReview: true,
+    },
+  ] as const)("$kind recording review", async (scenario) => {
+    const { interactionType, recordingHeading, directReview } = scenario;
     const recording: RecordingSession = {
       id: "recording-1",
       interactionId: interaction.id,
@@ -660,57 +675,77 @@ describe("InteractionDetail", () => {
         },
       }),
     );
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((input: RequestInfo | URL) => {
-        const path = String(input);
-        if (path.endsWith("/recordings")) {
-          return Promise.resolve(jsonResponse([recording]));
-        }
-        if (path.endsWith("/recordings/recording-1/transcription")) {
-          return Promise.resolve(
-            jsonResponse({
-              recordingId: recording.id,
-              status: "completed",
-              transcriptVersionId: "transcript-version-1",
-              transcriptId: "transcript-1",
-              meetingId: interaction.meetingId,
-              version: 1,
-              source: "recorded_audio",
-              language: "en-AU",
-              text: "Verified synthetic meeting transcript.",
-              segments: [],
-              completedAt: "2026-08-01T01:01:00Z",
-              safeMessage: "Transcription is complete.",
-            } satisfies RecordingTranscription),
-          );
-        }
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const path = String(input);
+      if (path.endsWith("/recordings")) {
+        return Promise.resolve(jsonResponse([recording]));
+      }
+      if (path.endsWith("/recordings/recording-1/transcription")) {
         return Promise.resolve(
-          jsonResponse({ featureFlags: { recordingCapture: true } }),
+          jsonResponse({
+            recordingId: recording.id,
+            status: "completed",
+            transcriptVersionId: "transcript-version-1",
+            transcriptId: "transcript-1",
+            meetingId: interaction.meetingId,
+            version: 1,
+            source: "recorded_audio",
+            language: "en-AU",
+            text: "Verified synthetic meeting transcript.",
+            segments: [],
+            completedAt: "2026-08-01T01:01:00Z",
+            safeMessage: "Transcription is complete.",
+          } satisfies RecordingTranscription),
         );
-      }),
-    );
+      }
+      return Promise.resolve(
+        jsonResponse({ featureFlags: { recordingCapture: true } }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
 
-    render(
+    const { container } = render(
       <InteractionDetail
         interactionId={interaction.id}
         initialInteraction={{
           ...interaction,
-          interactionType: "face_to_face_meeting",
+          interactionType,
+          recordingAvailable: true,
           lifecycleStatus: "completed",
           actualEndAt: recording.stoppedAt,
         }}
         reviewOnly
       />,
     );
-    fireEvent.click(screen.getByText("More capture options"));
+    if (!directReview)
+      fireEvent.click(screen.getByText("More capture options"));
 
+    const recordingCard = await screen.findByRole("region", {
+      name: recordingHeading,
+    });
+    expect(recordingCard).toBeVisible();
+    expect(container.querySelectorAll("#recording")).toHaveLength(1);
     expect(
-      await screen.findByRole("heading", { name: "Record interaction" }),
+      await within(recordingCard).findByText(
+        "Verified synthetic meeting transcript.",
+      ),
     ).toBeVisible();
-    expect(
-      await screen.findByText("Verified synthetic meeting transcript."),
-    ).toBeVisible();
+    if (directReview) {
+      expect(
+        within(recordingCard).queryByRole("button"),
+      ).not.toBeInTheDocument();
+      expect(
+        within(recordingCard).queryByRole("textbox"),
+      ).not.toBeInTheDocument();
+      expect(screen.getByText("Online meeting capture")).not.toBeVisible();
+      fireEvent.click(screen.getByText("More capture options"));
+      expect(screen.getByText("Online meeting capture")).toBeVisible();
+      expect(
+        fetchMock.mock.calls.filter(([input]) =>
+          String(input).endsWith("/recordings"),
+        ),
+      ).toHaveLength(1);
+    }
     expect(screen.getByLabelText("Your rough notes (original)")).toHaveValue(
       generatedWorkspace.liveNotes,
     );
