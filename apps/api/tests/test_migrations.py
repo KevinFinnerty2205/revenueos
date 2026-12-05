@@ -4435,9 +4435,9 @@ def test_phone_call_migration_backfills_provenance_and_downgrades_cleanly(
             INSERT INTO recording_sessions
                 (id, organisation_id, interaction_id, capture_session_id, source_evidence_id,
                  created_by_user_id, recording_type, expected_mime_type, idempotency_key,
-                 session_expires_at)
+                 session_expires_at, lifecycle_status, duration_seconds, transcription_attempts)
             VALUES (?, ?, ?, ?, ?, ?, 'imported_audio_recording', 'audio/webm',
-                    'phone-migration-import', '2026-08-16 00:00:00')
+                    'phone-migration-import', '2026-08-16 00:00:00', 'transcribing', 60, 1)
             """,
             (recording_id, organisation_id, interaction_id, capture_id, evidence_id, user_id),
         )
@@ -4458,6 +4458,15 @@ def test_phone_call_migration_backfills_provenance_and_downgrades_cleanly(
                 "UPDATE interactions SET interaction_type = 'manual_interaction' WHERE id = ?",
                 (interaction_id,),
             )
+
+    with pytest.raises(RuntimeError, match="transcription still needs recovery"):
+        command.downgrade(configuration, "0078_private_note_draft_sources")
+    with connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT lifecycle_status, transcription_claim_expires_at FROM recording_sessions WHERE id = ?",
+            (recording_id,),
+        ).fetchone() == ("transcribing", None)
+        connection.execute("UPDATE recording_sessions SET lifecycle_status = 'failed' WHERE id = ?", (recording_id,))
 
     command.downgrade(configuration, "0026_face_to_face_companion")
     with connect(database_path) as connection:

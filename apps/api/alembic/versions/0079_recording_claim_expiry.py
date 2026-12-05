@@ -58,15 +58,10 @@ def upgrade() -> None:
 def downgrade() -> None:
     unfinished_claim = (
         op.get_bind()
-        .execute(
-            sa.text(
-                "SELECT 1 FROM recording_sessions "
-                "WHERE lifecycle_status = 'transcribing' AND transcription_claim_expires_at IS NOT NULL LIMIT 1"
-            )
-        )
+        .execute(sa.text("SELECT 1 FROM recording_sessions WHERE lifecycle_status = 'transcribing' LIMIT 1"))
         .first()
     )
     if unfinished_claim is not None:
-        raise RuntimeError("Cannot downgrade while new transcription claims still need recovery or completion.")
+        raise RuntimeError("Cannot downgrade while a transcription still needs recovery or completion.")
     _replace_discovery(include_expired_claims=False)
     op.drop_column("recording_sessions", "transcription_claim_expires_at")
