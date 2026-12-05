@@ -97,10 +97,13 @@ that browser. Edits made while a draft is applied are available to save once the
 action finishes.
 
 Unsaved private edits prompt for confirmation before following an ordinary
-same-tab workspace link. The browser also warns before a reload or page exit.
+same-tab workspace link. Links from an account's conversation history open a
+new document so Browser Back also reaches the browser's unsaved-edit warning.
 Staying keeps the editor and its private text in place. When recording safety
-already blocks departure, its instruction takes priority. The editor does not
-store drafts in the browser or save because the user navigates.
+already blocks departure, its instruction takes priority. Reopening the
+conversation loads the last committed draft, including a save that reached the
+server before its confirmation was interrupted. Unsaved text stays in memory
+until the editor closes. Navigation never saves or sends a draft.
 
 Deterministic conversation search may match the authenticated owner's live notes,
 enhanced notes and follow-up draft through a correlated lookup that repeats the
@@ -282,8 +285,12 @@ and latest saved notes, saves an explicitly reviewed merge at the latest lock,
 verifies that newer unrelated enhanced-note and follow-up fields survive, and
 proves the result through both a browser reload and an API read. A separate synthetic
 conversation proves that an owner's private-note phrase can find its conversation
-without returning private note fields or a different private sentinel. Each acceptance
-scrubs its synthetic private workspace before soft-deleting its meeting fixture.
+without returning private note fields or a different private sentinel. The
+account-first case dismisses a Browser Back warning, interrupts the confirmation
+of an explicit follow-up save and reopens the committed draft from the original
+account. It verifies that another account has no link to that conversation and
+that the browser made only the private workspace save. Each acceptance scrubs
+its synthetic private workspace before soft-deleting its meeting fixture.
 
 The recording acceptance covers online and in-person conversations without CRM
 links. It saves private notes and explicitly starts microphone-only capture with

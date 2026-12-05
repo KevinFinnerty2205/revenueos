@@ -7,6 +7,7 @@ import {
   type Page,
 } from "@playwright/test";
 import type {
+  Company,
   ConversationWorkspaceResponse,
   DeliveryPreferenceResponse,
   Interaction,
@@ -28,6 +29,7 @@ test.use({
 
 async function createMeetingBackedConversation(
   request: APIRequestContext,
+  companyId?: string,
 ): Promise<Meeting> {
   const response = await request.post(`${apiBaseUrl}/api/v1/meetings`, {
     data: {
@@ -36,6 +38,7 @@ async function createMeetingBackedConversation(
       meetingDate: new Date(Date.now() + 60 * 60 * 1_000).toISOString(),
       meetingType: "in_person",
       status: "scheduled",
+      companyId,
       participants: [],
     },
   });
@@ -73,6 +76,154 @@ async function scrubWorkspaceAndDeleteMeeting(
   );
   expect(deleteResponse.status()).toBe(204);
 }
+
+test("an interrupted private follow-up save recovers from the linked account without sending", async ({
+  page,
+  request,
+}) => {
+  const accounts: Company[] = [];
+  let meeting: Meeting | null = null;
+  const savedDraft = "Previously reviewed wording for the synthetic account.";
+  const editedDraft = "Private account draft after the pilot conversation.";
+  const writes: string[] = [];
+  const suffix = crypto.randomUUID();
+
+  try {
+    for (const title of ["Follow-up pilot account", "Other pilot account"]) {
+      const created = await request.post(`${apiBaseUrl}/api/v1/companies`, {
+        data: { name: `${title} ${suffix}` },
+      });
+      expect(created.status()).toBe(201);
+      accounts.push((await created.json()) as Company);
+    }
+    const [account, otherAccount] = accounts;
+    if (!account || !otherAccount)
+      throw new Error("Both synthetic accounts are required.");
+    meeting = await createMeetingBackedConversation(request, account.id);
+    expect(meeting.companyId).toBe(account.id);
+    const completed = await request.patch(
+      `${apiBaseUrl}/api/v1/meetings/${meeting.id}`,
+      {
+        data: { status: "completed" },
+      },
+    );
+    expect(completed.ok()).toBeTruthy();
+
+    const workspacePath = `/api/v1/interactions/${meeting.interactionId}/personal-workspace`;
+    const workspaceUrl = `${apiBaseUrl}${workspacePath}`;
+    const initial = await request.get(workspaceUrl);
+    expect(initial.ok()).toBeTruthy();
+    const seeded = await request.put(workspaceUrl, {
+      data: {
+        expectedLockVersion: (
+          (await initial.json()) as ConversationWorkspaceResponse
+        ).lockVersion,
+        followUpDraft: savedDraft,
+        followUpReviewed: true,
+      },
+    });
+    expect(seeded.ok()).toBeTruthy();
+
+    const accountUrl = `/conversations/accounts/${account.id}`;
+    const conversationUrl = `/conversations/${meeting.interactionId}`;
+    page.on("request", (observed) => {
+      if (
+        observed.url().startsWith(`${apiBaseUrl}/api/v1/`) &&
+        !["GET", "OPTIONS", "HEAD"].includes(observed.method())
+      ) {
+        writes.push(`${observed.method()} ${new URL(observed.url()).pathname}`);
+      }
+    });
+    await page.goto(accountUrl);
+    const card = page
+      .getByRole("article")
+      .filter({ has: page.getByRole("link", { name: meeting.title }) });
+    await card.getByRole("link", { name: "Open notes and follow-up" }).click();
+    const draft = page.getByLabel("Private follow-up draft");
+    await expect(draft).toHaveValue(savedDraft);
+    await expect(page.getByText("Review status: Reviewed")).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Back to conversations" }),
+    ).toHaveAttribute("href", accountUrl);
+
+    await draft.click();
+    await draft.fill(editedDraft);
+    const backPrompt = page.waitForEvent("dialog", { timeout: 10_000 });
+    const backAttempt = page.evaluate(() => window.history.back());
+    const browserWarning = await backPrompt;
+    try {
+      expect(browserWarning.type()).toBe("beforeunload");
+    } finally {
+      await browserWarning.dismiss();
+    }
+    await backAttempt;
+    await expect(page).toHaveURL(`${conversationUrl}#debrief`);
+    await expect(draft).toHaveValue(editedDraft);
+    expect(writes).toEqual([]);
+
+    await page.route(workspaceUrl, async (route) => {
+      if (route.request().method() !== "PUT") {
+        await route.continue();
+        return;
+      }
+      const committedSave = await route.fetch();
+      expect(committedSave.ok()).toBeTruthy();
+      await route.abort("failed");
+    });
+    await page.getByRole("button", { name: "Save follow-up draft" }).click();
+    await expect(page.getByText(/could not reach the service/i)).toBeVisible();
+    await expect(draft).toHaveValue(editedDraft);
+    const committed = await request.get(workspaceUrl);
+    expect(committed.ok()).toBeTruthy();
+    expect(await committed.json()).toMatchObject({
+      interactionId: meeting.interactionId,
+      organisationId: account.organisationId,
+      followUpDraft: editedDraft,
+      followUpReviewed: false,
+    });
+
+    const leavePrompt = page.waitForEvent("dialog");
+    const leave = page
+      .getByRole("link", { name: "Back to conversations" })
+      .click();
+    const confirmLeave = await leavePrompt;
+    await confirmLeave.accept();
+    await leave;
+    await expect(page).toHaveURL(accountUrl);
+    await page.goto(`/conversations/accounts/${otherAccount.id}`);
+    await expect(
+      page.getByRole("heading", { name: otherAccount.name }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: meeting.title })).toHaveCount(
+      0,
+    );
+    await expect(page.getByText(editedDraft, { exact: true })).toHaveCount(0);
+
+    await page.goto(accountUrl);
+    await card.getByRole("link", { name: "Open notes and follow-up" }).click();
+    await expect(draft).toHaveValue(editedDraft);
+    await expect(page.getByText("Review status: Needs review")).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Back to conversations" }),
+    ).toHaveAttribute("href", accountUrl);
+    expect(writes).toEqual([`PUT ${workspacePath}`]);
+  } finally {
+    if (meeting) {
+      const unlinked = await request.patch(
+        `${apiBaseUrl}/api/v1/meetings/${meeting.id}`,
+        { data: { companyId: null } },
+      );
+      expect(unlinked.ok()).toBeTruthy();
+      await scrubWorkspaceAndDeleteMeeting(request, meeting);
+    }
+    for (const account of accounts) {
+      const removed = await request.delete(
+        `${apiBaseUrl}/api/v1/companies/${account.id}`,
+      );
+      expect(removed.status()).toBe(204);
+    }
+  }
+});
 
 test("briefing preferences survive a new browser context through the real API and PostgreSQL", async ({
   browser,
