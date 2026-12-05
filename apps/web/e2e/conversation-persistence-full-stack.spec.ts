@@ -194,6 +194,12 @@ test("an interrupted private follow-up save recovers from the linked account wit
     await expect(
       page.getByRole("heading", { name: otherAccount.name }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", {
+        name: "No account conversations yet",
+        exact: true,
+      }),
+    ).toBeVisible();
     await expect(page.getByRole("link", { name: meeting.title })).toHaveCount(
       0,
     );
