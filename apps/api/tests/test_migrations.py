@@ -3800,8 +3800,9 @@ def test_interaction_migration_backfills_multiple_tenants_and_reupgrades_determi
     monkeypatch.setenv("DATABASE_URL", database_url)  # type: ignore[attr-defined]
     configuration = Config("alembic.ini")
     script = ScriptDirectory.from_config(configuration)
-    assert [revision.revision for revision in script.walk_revisions()][:46] == [
+    assert [revision.revision for revision in script.walk_revisions()][:47] == [
         MIGRATION_HEAD,
+        "0078_private_note_draft_sources",
         "0077_spin_methodology",
         "0076_briefing_source_observation",
         "0075_automatic_draft_job_origin",
