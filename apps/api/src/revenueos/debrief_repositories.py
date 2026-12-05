@@ -471,7 +471,7 @@ class DebriefRepository:
         else:
             statement = statement.order_by(TranscriptVersion.created_at.desc(), TranscriptVersion.id.desc()).limit(1)
         if for_share:
-            # Keep deletion from passing this authority check before the Debrief result is saved.
+            # Erasure locks recordings before Debrief sessions. Writers use the same order.
             statement = statement.with_for_update(of=RecordingSession, read=True)
         row = (await self.session.execute(statement)).one_or_none()
         return (row[0], row[1]) if row is not None and row[1].strip() else None

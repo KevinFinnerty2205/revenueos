@@ -308,10 +308,6 @@ class DebriefService:
                 503,
             ) from exc
         await set_tenant_database_context(self.session, self.tenant.organisation_id)
-        record = await self._require_session(interaction_id, session_id, for_update=True)
-        debrief = record.debrief_session
-        if debrief.lifecycle_status != "processing":
-            return await self._response(record)
         recording = (
             await self.repository.recording_transcript(
                 self.tenant.organisation_id, interaction_id, version_id=recording_version_id, for_share=True
@@ -319,6 +315,10 @@ class DebriefService:
             if recording_version_id is not None
             else None
         )
+        record = await self._require_session(interaction_id, session_id, for_update=True)
+        debrief = record.debrief_session
+        if debrief.lifecycle_status != "processing":
+            return await self._response(record)
         recording_text = recording[1] if recording is not None else None
         eligible_items = [
             item
@@ -627,17 +627,18 @@ class DebriefService:
                 503,
             ) from exc
         await set_tenant_database_context(self.session, self.tenant.organisation_id)
+        recording = (
+            await self.repository.recording_transcript(
+                self.tenant.organisation_id, interaction_id, version_id=recording_version_id, for_share=True
+            )
+            if recording_version_id is not None
+            else None
+        )
         record = await self._require_session(interaction_id, session_id, for_update=True)
         debrief = record.debrief_session
         if debrief.lifecycle_status != "processing":
             return await self._response(record)
-        if (
-            recording_version_id is not None
-            and await self.repository.recording_transcript(
-                self.tenant.organisation_id, interaction_id, version_id=recording_version_id, for_share=True
-            )
-            is None
-        ):
+        if recording_version_id is not None and recording is None:
             next_question = self.reasoning.next_question(
                 interaction_type=interaction.interaction_type,
                 capture_type=capture_type,
