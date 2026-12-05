@@ -381,6 +381,10 @@ function InteractionFormSession({
   const [loading, setLoading] = useState(true);
   const [companyOptionsState, setCompanyOptionsState] =
     useState<OptionLoadState>("loading");
+  const verifyingLinkedCompany =
+    conversationOnly &&
+    initialCompanyId !== "" &&
+    companyOptionsState === "loading";
   const [opportunityOptionsState, setOpportunityOptionsState] =
     useState<OptionLoadState>(
       conversationOnly && !initialOpportunityId ? "ready" : "loading",
@@ -1181,7 +1185,12 @@ function InteractionFormSession({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (manualCompanyVerificationRef.current !== null) return;
+    if (
+      verifyingLinkedCompany ||
+      manualCompanyVerificationRef.current !== null
+    ) {
+      return;
+    }
     setSubmitError(null);
     setSubmitting(true);
     const request: SubmitRequest = {
@@ -1650,13 +1659,19 @@ function InteractionFormSession({
             <button
               type="submit"
               className="primary-button"
-              disabled={submitting || manualCompanyVerification !== null}
+              disabled={
+                submitting ||
+                verifyingLinkedCompany ||
+                manualCompanyVerification !== null
+              }
             >
-              {manualCompanyVerification
-                ? "Verifying relationship…"
-                : submitting
-                  ? "Creating…"
-                  : "Add conversation"}
+              {verifyingLinkedCompany
+                ? "Verifying linked company…"
+                : manualCompanyVerification
+                  ? "Verifying relationship…"
+                  : submitting
+                    ? "Creating…"
+                    : "Add conversation"}
             </button>
             <Link className="secondary-button" href="/conversations">
               Cancel

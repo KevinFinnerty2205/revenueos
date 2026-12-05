@@ -1322,6 +1322,73 @@ describe("InteractionForm", () => {
     });
   });
 
+  it("waits for the linked account before creating the selected meeting", async () => {
+    let resolveCompanies: ((response: Response) => void) | undefined;
+    const pendingCompanies = new Promise<Response>((resolve) => {
+      resolveCompanies = resolve;
+    });
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        return Promise.resolve(
+          jsonResponse(
+            interactionFixture("first-meeting", {
+              companyId: "company-1",
+              interactionType: "face_to_face_meeting",
+            }),
+            201,
+          ),
+        );
+      }
+      if (String(input).includes("/companies")) return pendingCompanies;
+      return Promise.resolve(jsonResponse(emptyPage));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<InteractionForm conversationOnly initialCompanyId="company-1" />);
+    const title = screen.getByLabelText("Title");
+    const type = screen.getByLabelText("Conversation type");
+    const form = title.closest("form");
+    if (!form) throw new Error("The conversation form is required.");
+
+    fireEvent.change(title, { target: { value: "First account meeting" } });
+    fireEvent.change(type, { target: { value: "face_to_face_meeting" } });
+    fireEvent.submit(form);
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(0);
+    expect(
+      screen.getByRole("button", { name: "Verifying linked company…" }),
+    ).toBeDisabled();
+
+    await act(async () => {
+      resolveCompanies?.(
+        jsonResponse({ ...emptyPage, items: [companyFixture()] }),
+      );
+    });
+
+    const submitButton = screen.getByRole("button", {
+      name: "Add conversation",
+    });
+    expect(submitButton).toBeEnabled();
+    expect(title).toHaveValue("First account meeting");
+    expect(type).toHaveValue("face_to_face_meeting");
+    expect(screen.getByLabelText("Company")).toHaveValue("company-1");
+    fireEvent.click(submitButton);
+
+    await waitFor(() =>
+      expect(router.push).toHaveBeenCalledWith("/conversations/first-meeting"),
+    );
+    const posted = fetchMock.mock.calls.filter(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(posted).toHaveLength(1);
+    expect(JSON.parse(String(posted[0]?.[1]?.body))).toMatchObject({
+      title: "First account meeting",
+      interactionType: "face_to_face_meeting",
+      companyId: "company-1",
+    });
+  });
+
   it("exposes settled relationship sources while another optional source is pending", async () => {
     let resolveContacts: ((response: Response) => void) | undefined;
     const pendingContacts = new Promise<Response>((resolve) => {

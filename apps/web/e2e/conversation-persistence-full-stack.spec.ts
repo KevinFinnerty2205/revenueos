@@ -5,6 +5,7 @@ import {
   type Browser,
   type BrowserContext,
   type Page,
+  type Response,
 } from "@playwright/test";
 import type {
   Company,
@@ -575,6 +576,16 @@ test("private-note search finds only conversation metadata through the real API 
   }
 });
 
+const inPersonRecordingReview = {
+  name: "in-person",
+  interactionType: "face_to_face_meeting",
+  meetingType: "in_person",
+  start: "Start interaction",
+  capture: "Record interaction",
+  record: "Start recording",
+  end: "End interaction",
+} as const;
+
 const recordingReviewCases = [
   {
     name: "online",
@@ -585,15 +596,7 @@ const recordingReviewCases = [
     record: "Start microphone capture",
     end: "End meeting",
   },
-  {
-    name: "in-person",
-    interactionType: "face_to_face_meeting",
-    meetingType: "in_person",
-    start: "Start interaction",
-    capture: "Record interaction",
-    record: "Start recording",
-    end: "End interaction",
-  },
+  inPersonRecordingReview,
 ] as const;
 
 for (const scenario of recordingReviewCases) {
@@ -606,13 +609,29 @@ for (const scenario of recordingReviewCases) {
   });
 }
 
+test("a first account meeting recovers its recording and reopens its private follow-up", async ({
+  browser,
+  page,
+  request,
+}) => {
+  await verifyRecordingReview(
+    { browser, page, request },
+    {
+      ...inPersonRecordingReview,
+      firstAccountMeeting: true,
+    },
+  );
+});
+
 async function verifyRecordingReview(
   {
     browser,
     page,
     request,
   }: { browser: Browser; page: Page; request: APIRequestContext },
-  scenario: (typeof recordingReviewCases)[number],
+  scenario: (typeof recordingReviewCases)[number] & {
+    firstAccountMeeting?: true;
+  },
 ) {
   test.setTimeout(90_000);
   page.setDefaultTimeout(15_000);
@@ -628,18 +647,78 @@ async function verifyRecordingReview(
   });
   expect(acknowledged.ok()).toBeTruthy();
 
+  let account: Company | null = null;
   let conversation: Interaction | null = null;
   let recording: RecordingSession | null = null;
+  let recoveryView: BrowserContext | null = null;
   let independentView: BrowserContext | null = null;
   const originalNote = `Private reminder ${crypto.randomUUID()}.\nKeep this wording.`;
   const title = `Synthetic ${scenario.name} conversation ${crypto.randomUUID()}`;
 
   try {
-    await page.goto("/conversations/new");
-    await page.getByLabel("Title", { exact: true }).fill(title);
-    await page
-      .getByLabel("Conversation type")
-      .selectOption(scenario.interactionType);
+    if (scenario.firstAccountMeeting) {
+      const createdAccount = await request.post(
+        `${apiBaseUrl}/api/v1/companies`,
+        {
+          data: { name: `First meeting rehearsal ${crypto.randomUUID()}` },
+        },
+      );
+      expect(createdAccount.status()).toBe(201);
+      account = (await createdAccount.json()) as Company;
+    }
+    const accountUrl = account ? `/conversations/accounts/${account.id}` : null;
+    const companyOptions = `${apiBaseUrl}/api/v1/companies?pageSize=100`;
+    const releaseCompanyOptions = Promise.withResolvers<void>();
+    let creationAttempts = 0;
+    try {
+      if (accountUrl) {
+        await page.goto(accountUrl);
+        await expect(
+          page.getByRole("heading", { name: "No account conversations yet" }),
+        ).toBeVisible();
+        await page.route(companyOptions, async (route) => {
+          await releaseCompanyOptions.promise;
+          await route.continue();
+        });
+        page.on("request", (observed) => {
+          if (
+            observed.url() === `${apiBaseUrl}/api/v1/interactions` &&
+            observed.method() === "POST"
+          ) {
+            creationAttempts += 1;
+          }
+        });
+        await page.getByRole("link", { name: "Add conversation" }).click();
+      } else {
+        await page.goto("/conversations/new");
+      }
+      const titleField = page.getByLabel("Title", { exact: true });
+      await titleField.fill(title);
+      await page
+        .getByLabel("Conversation type")
+        .selectOption(scenario.interactionType);
+      if (accountUrl) {
+        await expect(
+          page.getByRole("button", { name: "Verifying linked company…" }),
+        ).toBeDisabled();
+        if (process.env.CAPTURE_FIRST_ACCOUNT_MEETING_SCREENSHOT === "1") {
+          await page
+            .getByRole("region", { name: "Add conversation" })
+            .screenshot({
+              path: "../../docs/07-sprints/assets/first-account-meeting-verification.png",
+              animations: "disabled",
+            });
+        }
+        await titleField.press("Enter");
+        await expect(page).toHaveURL(/\/conversations\/new\?companyId=/);
+      }
+    } finally {
+      releaseCompanyOptions.resolve();
+    }
+    if (account) {
+      await expect(page.getByLabel("Company")).toHaveValue(account.id);
+      await page.unroute(companyOptions);
+    }
     const created = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname === "/api/v1/interactions" &&
@@ -649,10 +728,11 @@ async function verifyRecordingReview(
     const createdResponse = await created;
     expect(createdResponse.status()).toBe(201);
     conversation = (await createdResponse.json()) as Interaction;
+    if (account) expect(creationAttempts).toBe(1);
     expect(conversation).toMatchObject({
       title,
       interactionType: scenario.interactionType,
-      companyId: null,
+      companyId: account?.id ?? null,
       opportunityId: null,
       contactId: null,
       scheduledStartAt: null,
@@ -661,6 +741,10 @@ async function verifyRecordingReview(
     const conversationUrl = `/conversations/${conversation.id}`;
     const apiPath = `/api/v1/interactions/${conversation.id}`;
     const workspaceUrl = `${apiBaseUrl}${apiPath}/personal-workspace`;
+    const accountCard = (accountPage: Page) =>
+      accountPage.getByRole("article").filter({
+        has: accountPage.getByRole("link", { name: title, exact: true }),
+      });
 
     await expect(page).toHaveURL(new RegExp(`${conversationUrl}$`));
     await page
@@ -699,7 +783,8 @@ async function verifyRecordingReview(
       providerMode: "mock",
       externalProcessing: false,
     });
-    const recordingPath = `${apiPath}/recordings/${recording.id}`;
+    const recordingId = recording.id;
+    const recordingPath = `${apiPath}/recordings/${recordingId}`;
     const transcriptUrl = `${apiBaseUrl}${recordingPath}/transcription`;
 
     await expect(page.getByText(/\d+ secure chunks? uploaded/)).toBeVisible({
@@ -714,34 +799,98 @@ async function verifyRecordingReview(
       text: null,
     });
 
-    const stopped = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `${recordingPath}/stop` &&
-        response.request().method() === "POST",
-    );
-    const finalised = page.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === `${recordingPath}/finalize` &&
-        response.request().method() === "POST",
-    );
-    await page.getByRole("button", { name: "Stop and upload" }).click();
-    const [stoppedResponse, finalisedResponse] = await Promise.all([
-      stopped,
-      finalised,
-    ]);
-    expect(stoppedResponse.ok()).toBeTruthy();
-    expect(await stoppedResponse.json()).toMatchObject({
-      id: recording.id,
-      lifecycleStatus: "uploading",
-    });
+    const finalisePath = `${recordingPath}/finalize`;
+    const waitForFinalisation = (activePage: Page) =>
+      activePage.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === finalisePath &&
+          response.request().method() === "POST",
+      );
+    const stopped = page
+      .waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === `${recordingPath}/stop` &&
+          response.request().method() === "POST",
+      )
+      .then(async (response) => {
+        expect(response.ok()).toBeTruthy();
+        expect(await response.json()).toMatchObject({
+          id: recordingId,
+          lifecycleStatus: "uploading",
+        });
+      });
+    let reviewPage = page;
+    let finalisedResponse: Response;
+    if (accountUrl) {
+      await page.route(`${apiBaseUrl}${finalisePath}`, async (route) => {
+        if (route.request().method() === "POST") await route.abort("failed");
+        else await route.continue();
+      });
+      const interrupted = page.waitForEvent("requestfailed", {
+        predicate: (request) =>
+          new URL(request.url()).pathname === finalisePath &&
+          request.method() === "POST",
+      });
+      await page.getByRole("button", { name: "Stop and upload" }).click();
+      await Promise.all([stopped, interrupted]);
+
+      const pendingRecording = await request.get(
+        `${apiBaseUrl}${recordingPath}`,
+      );
+      expect(pendingRecording.ok()).toBeTruthy();
+      expect(await pendingRecording.json()).toMatchObject({
+        id: recording.id,
+        lifecycleStatus: "uploading",
+        uploadCompletedAt: null,
+      });
+      await page.close();
+      recoveryView = await browser.newContext();
+      reviewPage = await recoveryView.newPage();
+      const recordingActions: string[] = [];
+      reviewPage.on("request", (observed) => {
+        const path = new URL(observed.url()).pathname;
+        if (
+          observed.method() === "POST" &&
+          path.startsWith(`${apiPath}/recordings`)
+        ) {
+          recordingActions.push(path);
+        }
+      });
+      await reviewPage.goto(accountUrl);
+      await accountCard(reviewPage)
+        .getByRole("link", { name: "Open live workspace" })
+        .click();
+      await expect(
+        reviewPage.getByRole("heading", { name: "Recover recording" }),
+      ).toBeVisible();
+      await expect(
+        reviewPage.getByText(/The microphone is off in this tab/),
+      ).toBeVisible();
+      await expect(reviewPage.getByLabel("Private live notes")).toHaveValue(
+        originalNote,
+      );
+      const finalised = waitForFinalisation(reviewPage);
+      await reviewPage
+        .getByRole("button", { name: "Retry finalisation" })
+        .click();
+      finalisedResponse = await finalised;
+      expect(recordingActions).toEqual([finalisePath]);
+    } else {
+      const finalised = waitForFinalisation(page);
+      await page.getByRole("button", { name: "Stop and upload" }).click();
+      [, finalisedResponse] = await Promise.all([stopped, finalised]);
+    }
     expect(finalisedResponse.ok()).toBeTruthy();
     const uploaded = (await finalisedResponse.json()) as RecordingSession;
+    expect(uploaded.id).toBe(recording.id);
     expect(uploaded.totalBytes).toBeGreaterThan(0);
     expect(uploaded.chunkCount).toBeGreaterThan(0);
 
-    await page.getByRole("button", { name: scenario.end, exact: true }).click();
+    await reviewPage
+      .getByRole("button", { name: scenario.end, exact: true })
+      .click();
     await expect(
-      page.getByRole("heading", { name: "Conversation ended" }),
+      reviewPage.getByRole("heading", { name: "Conversation ended" }),
     ).toBeVisible();
     const ended = await request.get(`${apiBaseUrl}${apiPath}`);
     expect(ended.ok()).toBeTruthy();
@@ -752,7 +901,7 @@ async function verifyRecordingReview(
       interactionType: scenario.interactionType,
       lifecycleStatus: "completed",
       title,
-      companyId: null,
+      companyId: account?.id ?? null,
       opportunityId: null,
       contactId: null,
     });
@@ -765,8 +914,11 @@ async function verifyRecordingReview(
       interactionId: conversation.id,
       meetingType: scenario.meetingType,
       status: "completed",
+      companyId: account?.id ?? null,
     });
-    await page.getByRole("button", { name: "Open Review & follow-up" }).click();
+    await reviewPage
+      .getByRole("button", { name: "Open Review & follow-up" })
+      .click();
     await expect
       .poll(
         async () => {
@@ -808,22 +960,26 @@ async function verifyRecordingReview(
       )
       .toBe("ready");
 
-    await page.getByRole("button", { name: "Check status" }).click();
+    await reviewPage.getByRole("button", { name: "Check status" }).click();
     await expect(
-      page.getByText(/Your private draft for transcript version .* is ready/),
+      reviewPage.getByText(
+        /Your private draft for transcript version .* is ready/,
+      ),
     ).toBeVisible();
-    await expect(page.getByLabel("Your rough notes (original)")).toHaveValue(
-      originalNote,
-    );
-    const enhancedNotes = page.getByLabel("Enhanced conversation notes");
+    await expect(
+      reviewPage.getByLabel("Your rough notes (original)"),
+    ).toHaveValue(originalNote);
+    const enhancedNotes = reviewPage.getByLabel("Enhanced conversation notes");
     expect(await enhancedNotes.inputValue()).toContain(originalNote);
-    const followUp = page.getByLabel("Private follow-up draft");
+    const followUp = reviewPage.getByLabel("Private follow-up draft");
     const followUpText = await followUp.inputValue();
     expect(followUpText).toContain("Mock customer interaction transcript");
     expect(followUpText).not.toContain(originalNote.split("\n")[0]);
-    await expect(page.getByText("Review status: Needs review")).toBeVisible();
-    await page.getByRole("button", { name: "Mark reviewed" }).click();
-    await expect(page.getByText("Review status: Reviewed")).toBeVisible();
+    await expect(
+      reviewPage.getByText("Review status: Needs review"),
+    ).toBeVisible();
+    await reviewPage.getByRole("button", { name: "Mark reviewed" }).click();
+    await expect(reviewPage.getByText("Review status: Reviewed")).toBeVisible();
 
     const reviewedResponse = await request.get(workspaceUrl);
     expect(reviewedResponse.ok()).toBeTruthy();
@@ -837,11 +993,24 @@ async function verifyRecordingReview(
 
     independentView = await browser.newContext();
     const reopened = await independentView.newPage();
-    await reopened.goto(`${conversationUrl}?view=review`);
+    if (accountUrl) {
+      await reopened.goto(accountUrl);
+      await accountCard(reopened)
+        .getByRole("link", { name: "Open notes and follow-up" })
+        .click();
+      await expect(
+        reopened.getByRole("link", { name: "Back to conversations" }),
+      ).toHaveAttribute("href", accountUrl);
+    } else {
+      await reopened.goto(`${conversationUrl}?view=review`);
+    }
     await expect(reopened.getByText("Review status: Reviewed")).toBeVisible();
     await expect(
       reopened.getByLabel("Your rough notes (original)"),
     ).toHaveValue(originalNote);
+    await expect(reopened.getByLabel("Private follow-up draft")).toHaveValue(
+      followUpText,
+    );
     const recordingReview = reopened.getByRole("region", {
       name: "Recording and transcript",
     });
@@ -874,7 +1043,8 @@ async function verifyRecordingReview(
       });
     }
   } finally {
-    await page.close();
+    if (!page.isClosed()) await page.close();
+    if (recoveryView) await recoveryView.close();
     if (independentView) await independentView.close();
     if (recording) {
       const deleted = await request.delete(
@@ -887,10 +1057,23 @@ async function verifyRecordingReview(
       });
     }
     if (conversation?.meetingId) {
+      if (account) {
+        const unlinked = await request.patch(
+          `${apiBaseUrl}/api/v1/meetings/${conversation.meetingId}`,
+          { data: { companyId: null } },
+        );
+        expect(unlinked.ok()).toBeTruthy();
+      }
       await scrubWorkspaceAndDeleteMeeting(request, {
         id: conversation.meetingId,
         interactionId: conversation.id,
       });
+    }
+    if (account) {
+      const removed = await request.delete(
+        `${apiBaseUrl}/api/v1/companies/${account.id}`,
+      );
+      expect(removed.status()).toBe(204);
     }
   }
 }
