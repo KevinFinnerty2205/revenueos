@@ -318,7 +318,9 @@ pending provider request returns.
 An interrupted batch transcription can be retried from the saved recording
 after its claim expires. The worker keeps the original minute reservation and
 accepts a transcript only from the current attempt. An exhausted recording
-shows a failed transcription and frees its slot for the next recording.
+frees its slot for the next recording. When the audio was saved, Review & follow-up
+shows the transcription failure and keeps private notes available. The transcript
+endpoint stops returning the transcript when recording deletion begins.
 During a Debrief answer save, the answer stays readable. If saving fails, the
 editor returns with the same text ready to retry.
 

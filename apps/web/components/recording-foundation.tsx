@@ -480,7 +480,12 @@ export function RecordingFoundation({
         });
       }
       const latest = reviewOnly
-        ? recordings.find(isFinalizedUpload)
+        ? (recordings.find(isFinalizedUpload) ??
+          recordings.find(
+            (item) =>
+              item.lifecycleStatus === "failed" &&
+              item.uploadCompletedAt !== null,
+          ))
         : ((restored && isUnfinishedUpload(restored) ? restored : null) ??
           recordings.find(isUnfinishedBrowserRecording) ??
           restored ??
@@ -2068,7 +2073,9 @@ export function RecordingFoundation({
           <p role="status" className="font-semibold text-brand-primary">
             {transcription.safeMessage}
           </p>
-          {showTranscript && transcription.text ? (
+          {showTranscript &&
+          (!reviewOnly || transcription.status === "completed") &&
+          transcription.text ? (
             <div className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-slate-800">
               {transcription.text}
             </div>

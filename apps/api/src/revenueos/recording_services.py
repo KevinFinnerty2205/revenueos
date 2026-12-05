@@ -725,10 +725,15 @@ class RecordingService:
         interaction_id: UUID,
         recording_id: UUID,
     ) -> RecordingTranscriptionResponse:
-        recording = await self._require_recording(interaction_id, recording_id)
-        version = await self.repository.get_recording_transcript_version(
-            self.tenant.organisation_id,
-            recording_id,
+        # Read transcript evidence under the same recording lock used to order deletion.
+        recording = await self._require_recording(interaction_id, recording_id, for_share=True)
+        if recording.lifecycle_status in {"cancelled", "deleting"}:
+            raise PublicAPIError("recording_not_found", "The requested recording was not found.", 404)
+        status = self._transcription_status(recording)
+        version = (
+            await self.repository.get_recording_transcript_version(self.tenant.organisation_id, recording_id)
+            if status == "completed"
+            else None
         )
         # The recording transcription endpoint represents the authoritative
         # batch result. Progressive turns are provisional Live Intelligence/UI
@@ -740,13 +745,12 @@ class RecordingService:
             if version is not None
             else []
         )
-        status = self._transcription_status(recording)
         messages = {
             "disabled": "Transcription is disabled. The uploaded recording remains available under policy.",
             "queued": "The recording is queued for batch transcription.",
             "processing": "The recording is being transcribed.",
             "completed": "The final transcript is ready.",
-            "failed": "Transcription did not complete. The recording remains available for a safe retry.",
+            "failed": "Transcription did not complete. The uploaded audio is still saved.",
         }
         return RecordingTranscriptionResponse(
             recording_id=recording.id,
@@ -907,6 +911,7 @@ class RecordingService:
         *,
         include_deleted: bool = False,
         for_update: bool = False,
+        for_share: bool = False,
         mutate: bool = False,
     ) -> RecordingSession:
         recording = await self.repository.get_recording(
@@ -915,6 +920,7 @@ class RecordingService:
             recording_id,
             include_deleted=include_deleted,
             for_update=for_update,
+            for_share=for_share,
         )
         if recording is None:
             raise PublicAPIError("recording_not_found", "The requested recording was not found.", 404)
@@ -1044,7 +1050,7 @@ class RecordingService:
             return "completed"
         if recording.lifecycle_status == "transcribing":
             return "processing"
-        if recording.lifecycle_status == "failed" and recording.transcription_started_at is not None:
+        if recording.lifecycle_status == "failed" and recording.upload_completed_at is not None:
             return "failed"
         if recording.lifecycle_status == "uploaded" and self.settings.feature_transcription_enabled:
             return "queued"

@@ -1066,4 +1066,44 @@ test("an earlier in-person recording has a direct transcript and manual review p
       animations: "disabled",
     });
   }
+
+  const failedRecordingId = "failed-recording-proof";
+  const failureMessage =
+    "Transcription did not complete. The uploaded audio is still saved.";
+  responses.set(`${path}/recordings`, [
+    {
+      ...recording,
+      id: failedRecordingId,
+      lifecycleStatus: "failed",
+      transcriptionStatus: "failed",
+      failureCode: "transcription_attempts_exhausted",
+    } satisfies RecordingSession,
+  ]);
+  responses.set(`${path}/recordings/${failedRecordingId}/transcription`, {
+    ...transcript,
+    recordingId: failedRecordingId,
+    status: "failed",
+    transcriptVersionId: null,
+    version: null,
+    source: null,
+    text: null,
+    completedAt: null,
+    safeMessage: failureMessage,
+  } satisfies RecordingTranscription);
+
+  await page.reload();
+  await expect(recordingSection.getByText(failureMessage)).toBeVisible();
+  await expect(recordingSection.getByText(transcriptText)).toHaveCount(0);
+  await expect(roughNotes).toHaveValue(note);
+  await expect(
+    debrief.getByRole("button", { name: "Start personal notes" }),
+  ).toBeVisible();
+  expect(mutations).toEqual([]);
+
+  if (process.env.CAPTURE_TRANSCRIPTION_REVIEW_FAILURE_SCREENSHOT === "1") {
+    await page.screenshot({
+      path: "../../docs/07-sprints/assets/transcription-review-failure.png",
+      animations: "disabled",
+    });
+  }
 });
