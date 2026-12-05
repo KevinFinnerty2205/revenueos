@@ -366,6 +366,7 @@ export function AccountConversationPanel({ companyId }: { companyId: string }) {
               <InteractionCard
                 key={interaction.id}
                 interaction={interaction}
+                documentNavigation
                 contactName={
                   interaction.contactId
                     ? (contactNames.get(interaction.contactId) ??

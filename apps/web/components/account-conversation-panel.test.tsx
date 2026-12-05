@@ -1,3 +1,4 @@
+import type { ComponentProps } from "react";
 import {
   act,
   fireEvent,
@@ -9,6 +10,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountConversationPanel } from "@/components/account-conversation-panel";
 
 const organisationId = "organisation-1";
+
+vi.mock("next/link", () => ({
+  default: (props: ComponentProps<"a">) => <a {...props} data-client-link="" />,
+}));
 
 vi.mock("@/components/verified-organisation-context", () => ({
   useVerifiedOrganisation: () => ({
@@ -105,11 +110,29 @@ const contactPage = {
 describe("AccountConversationPanel", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("loads only the account conversations and links to the live workspace", async () => {
+  it("keeps every account workspace entry in browser document history", async () => {
+    const accountConversations = {
+      ...interactionPage,
+      items: [
+        ...interactionPage.items,
+        {
+          ...interactionPage.items[0],
+          id: "interaction-2",
+          contactId: null,
+          lifecycleStatus: "completed",
+          title: "Completed account call",
+          actualEndAt: "2030-08-01T01:00:00Z",
+          briefState: "unavailable",
+        },
+      ],
+      total: 2,
+    };
     const fetchMock = vi.fn((input: RequestInfo | URL) =>
       Promise.resolve(
         jsonResponse(
-          String(input).includes("/contacts") ? contactPage : interactionPage,
+          String(input).includes("/contacts")
+            ? contactPage
+            : accountConversations,
         ),
       ),
     );
@@ -123,12 +146,25 @@ describe("AccountConversationPanel", () => {
       await screen.findByRole("heading", { name: "Account discovery call" }),
     ).toBeVisible();
     expect(await screen.findByText("Jordan Lee")).toBeVisible();
-    expect(
-      screen.getByRole("link", { name: "Open live workspace" }),
-    ).toHaveAttribute("href", "/conversations/interaction-1?view=capture");
-    expect(
-      screen.getByRole("link", { name: "Add conversation" }),
-    ).toHaveAttribute("href", "/conversations/new?companyId=company%2Fone");
+    for (const [name, href] of [
+      ["Account discovery call", "/conversations/interaction-1"],
+      ["Open live workspace", "/conversations/interaction-1?view=capture"],
+      ["Open brief", "/conversations/interaction-1#preparation"],
+      ["Completed account call", "/conversations/interaction-2"],
+      ["Open notes and follow-up", "/conversations/interaction-2#debrief"],
+    ] as const) {
+      const link = screen.getByRole("link", { name });
+      expect(link).toHaveAttribute("href", href);
+      expect(link).not.toHaveAttribute("data-client-link");
+    }
+    const addConversation = screen.getByRole("link", {
+      name: "Add conversation",
+    });
+    expect(addConversation).toHaveAttribute(
+      "href",
+      "/conversations/new?companyId=company%2Fone",
+    );
+    expect(addConversation).toHaveAttribute("data-client-link");
     expect(
       fetchMock.mock.calls.some(([input]) =>
         String(input).includes("companyId=company%2Fone"),

@@ -8,13 +8,16 @@ export function InteractionCard({
   companyName,
   contactName,
   headingLevel = 3,
+  documentNavigation = false,
 }: {
   interaction: Interaction;
   companyName?: string | null;
   contactName?: string | null;
   headingLevel?: 2 | 3;
+  documentNavigation?: boolean;
 }) {
   const Heading = headingLevel === 2 ? "h2" : "h3";
+  const WorkspaceLink = documentNavigation ? "a" : Link;
   const liveWorkspaceAvailable =
     interaction.lifecycleStatus === "planned" ||
     interaction.lifecycleStatus === "in_progress";
@@ -51,12 +54,12 @@ export function InteractionCard({
         ) : null}
       </div>
       <Heading className="mt-4 text-xl font-semibold text-slate-950">
-        <Link
+        <WorkspaceLink
           className="rounded focus:outline-none focus:ring-2 focus:ring-brand-focus"
           href={`/conversations/${encodedInteractionId}`}
         >
           {interaction.title}
-        </Link>
+        </WorkspaceLink>
       </Heading>
       <p className="mt-2 text-sm text-slate-600">
         {formatInteractionDate(
@@ -95,30 +98,30 @@ export function InteractionCard({
       ) : null}
       <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2">
         {interaction.lifecycleStatus === "completed" ? (
-          <Link
+          <WorkspaceLink
             className="text-sm font-bold text-brand-secondary underline-offset-4 hover:underline"
             href={`/conversations/${encodedInteractionId}#debrief`}
           >
             Open notes and follow-up
-          </Link>
+          </WorkspaceLink>
         ) : null}
         {liveWorkspaceAvailable ? (
-          <Link
+          <WorkspaceLink
             className="text-sm font-bold text-brand-secondary underline-offset-4 hover:underline"
             href={`/conversations/${encodedInteractionId}?view=capture`}
           >
             Open live workspace
-          </Link>
+          </WorkspaceLink>
         ) : null}
         {interaction.briefState !== "unavailable" ? (
-          <Link
+          <WorkspaceLink
             className="text-sm font-bold text-brand-secondary underline-offset-4 hover:underline"
             href={`/conversations/${encodedInteractionId}#preparation`}
           >
             {interaction.briefState === "completed"
               ? "Open brief"
               : "Prepare brief"}
-          </Link>
+          </WorkspaceLink>
         ) : null}
       </div>
     </article>
