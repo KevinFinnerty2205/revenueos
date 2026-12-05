@@ -83,6 +83,7 @@ class RecordingRepository:
         *,
         include_deleted: bool = False,
         for_update: bool = False,
+        for_share: bool = False,
     ) -> RecordingSession | None:
         conditions = [
             RecordingSession.organisation_id == organisation_id,
@@ -92,8 +93,8 @@ class RecordingRepository:
         if not include_deleted:
             conditions.append(RecordingSession.deleted_at.is_(None))
         statement = select(RecordingSession).where(*conditions)
-        if for_update:
-            statement = statement.with_for_update().execution_options(populate_existing=True)
+        if for_update or for_share:
+            statement = statement.with_for_update(read=not for_update).execution_options(populate_existing=True)
         return cast(RecordingSession | None, await self.session.scalar(statement))
 
     async def list_recordings(self, organisation_id: UUID, interaction_id: UUID) -> list[RecordingSession]:

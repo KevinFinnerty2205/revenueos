@@ -481,6 +481,78 @@ describe("RecordingFoundation", () => {
     },
   );
 
+  it("reports a failed transcription for a verified recording in read-only review", async () => {
+    const unfinishedUpload: RecordingSession = {
+      ...stoppedRecording,
+      id: "recording-unfinished",
+      captureSessionId: "capture-unfinished",
+      lifecycleStatus: "failed",
+      createdAt: "2026-08-16T00:00:00Z",
+    };
+    const savedRecording: RecordingSession = {
+      ...stoppedRecording,
+      lifecycleStatus: "failed",
+      transcriptionStatus: "failed",
+      finalMimeType: "audio/webm",
+      totalBytes: 5,
+      chunkCount: 1,
+      uploadCompletedAt: "2026-08-15T00:02:00Z",
+    };
+    const safeMessage =
+      "Transcription did not complete. The recording was saved.";
+    const unavailableText = "Unverified text from a failed transcription.";
+    const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/recordings")) {
+        return Promise.resolve(
+          jsonResponse([unfinishedUpload, savedRecording]),
+        );
+      }
+      if (url.endsWith("/recordings/recording-1/transcription")) {
+        return Promise.resolve(
+          jsonResponse(
+            transcriptionResponse({
+              status: "failed",
+              safeMessage,
+              text: unavailableText,
+            }),
+          ),
+        );
+      }
+      return Promise.resolve(
+        jsonResponse({ featureFlags: { progressiveTranscription: false } }),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <RecordingFoundation
+        interactionId="interaction-1"
+        interactionType="online_meeting"
+        lifecycleStatus="completed"
+        reviewOnly
+        showLiveNotes={false}
+      />,
+    );
+
+    expect(await screen.findByText(safeMessage)).toHaveAttribute(
+      "role",
+      "status",
+    );
+    expect(
+      screen.queryByText("There is no recording available to review."),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(unavailableText)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls
+        .map(([input]) => String(input))
+        .filter((url) => url.endsWith("/transcription")),
+    ).toEqual([
+      expect.stringMatching(/\/recordings\/recording-1\/transcription$/u),
+    ]);
+  });
+
   it("suppresses a foreign transcript returned during initial load", async () => {
     installSupportedBrowser(() => Promise.reject(new Error("not requested")));
     vi.stubGlobal(

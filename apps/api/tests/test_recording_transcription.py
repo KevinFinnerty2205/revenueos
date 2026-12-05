@@ -934,6 +934,9 @@ def test_standalone_debrief_ignores_recording_while_deletion_is_pending(
 
     monkeypatch.setattr(LocalVisualStorage, "delete", _recording_storage_cleanup_fails)
     _assert_recording_deletion_pending(recording_client.delete(recording_path))
+    withdrawn = recording_client.get(f"{recording_path}/transcription")
+    assert withdrawn.status_code == 404, withdrawn.text
+    assert withdrawn.json()["code"] == "recording_not_found"
     without_recording = _open_recording_debrief(
         recording_client, debrief_path, key="without-recording", expected_question="How did it go?"
     )
@@ -1506,6 +1509,35 @@ def test_abandoned_recording_claim_recovers_once_and_keeps_the_original_minute_c
             await engine.dispose()
 
     asyncio.run(exercise())
+
+
+def test_saved_recording_reports_failed_transcription_before_a_provider_attempt(recording_client: TestClient) -> None:
+    recording_id = _queue_recording_for_recovery(recording_client, "Saved recording beyond the daily minute allowance")
+
+    async def fail_at_minute_limit() -> UUID:
+        engine = create_async_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
+        factory = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            worker = RecordingWorkerService(
+                factory, recording_settings(private_beta_max_transcription_minutes_per_day=1)
+            )
+            assert await worker.run_once() is False
+            async with factory() as session:
+                recording = await session.get(RecordingSession, recording_id)
+                assert recording is not None
+                assert recording.failure_code == "daily_transcription_minutes_limit_exceeded"
+                assert recording.transcription_started_at is None
+                assert recording.upload_completed_at is not None
+                return recording.interaction_id
+        finally:
+            await engine.dispose()
+
+    interaction_id = asyncio.run(fail_at_minute_limit())
+    response = recording_client.get(f"/api/v1/interactions/{interaction_id}/recordings/{recording_id}/transcription")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "failed"
+    assert response.json()["text"] is None
+    assert response.json()["safeMessage"] == "Transcription did not complete. The uploaded audio is still saved."
 
 
 def test_exhausted_abandoned_recording_claim_fails_and_unblocks_later_recordings(recording_client: TestClient) -> None:
