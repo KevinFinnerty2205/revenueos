@@ -300,6 +300,15 @@ transcript, private enhanced notes and a follow-up. The test verifies the exact
 original note in the enhanced text and the transcript-only follow-up, then
 confirms that the review status survives in a different browser context.
 
+When someone starts a meeting from an account, they can enter its details
+while the linked company is being verified. Submission waits for that check
+to finish so a slow response cannot silently produce an unlinked meeting.
+The account-first recording acceptance holds that check, creates the first
+linked meeting and interrupts recording finalisation after audio is saved.
+It reopens the live workspace from the account, finalises the same recording
+with the microphone off and opens the transcript and private follow-up from
+the account history in another browser context.
+
 CI provisions isolated PostgreSQL and private storage, applies migrations and
 starts the API and worker with a fixture role subject to row-level security and
 explicit worker permissions. It uses deterministic providers and keeps outbound
