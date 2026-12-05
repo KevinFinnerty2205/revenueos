@@ -609,7 +609,7 @@ for (const scenario of recordingReviewCases) {
   });
 }
 
-test("a first account meeting recovers its recording and reopens its private follow-up", async ({
+test("a first account meeting recovers its recording and respects later deletion in review", async ({
   browser,
   page,
   request,
@@ -1022,6 +1022,81 @@ async function verifyRecordingReview(
         name: /start recording|start microphone capture/i,
       }),
     ).toHaveCount(0);
+    if (accountUrl) {
+      const recordingUrl = `${apiBaseUrl}${recordingPath}`;
+      const storedConsent = await reopened.request.get(recordingUrl);
+      expect(storedConsent.ok()).toBeTruthy();
+      expect(await storedConsent.json()).toMatchObject({
+        id: recording.id,
+        lifecycleStatus: "completed",
+        consentState: "acknowledged",
+      });
+
+      const localFollowUp = "Unsaved private wording in the first review tab.";
+      await expect(
+        reviewPage
+          .getByRole("region", { name: "Recording and transcript" })
+          .getByText(expectedTranscript, { exact: true }),
+      ).toBeVisible();
+      await followUp.fill(localFollowUp);
+      await reviewPage
+        .getByRole("button", { name: "Relationship history" })
+        .click();
+      const deleted = await reviewPage.request.delete(recordingUrl);
+      expect(deleted.ok()).toBeTruthy();
+      expect(await deleted.json()).toMatchObject({
+        id: recording.id,
+        deleted: true,
+      });
+      const deletedTranscript = await reopened.request.get(transcriptUrl);
+      expect(deletedTranscript.status()).toBe(404);
+
+      const releaseRecordingRead = Promise.withResolvers<void>();
+      await reopened.route(
+        `${apiBaseUrl}${apiPath}/recordings`,
+        async (route) => {
+          await releaseRecordingRead.promise;
+          await route.continue();
+        },
+      );
+      try {
+        await reopened.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          recordingReview.getByText("Loading the recording and transcript…"),
+        ).toBeVisible();
+        await expect(recordingReview.getByText(expectedTranscript)).toHaveCount(
+          0,
+        );
+      } finally {
+        releaseRecordingRead.resolve();
+      }
+      await expect(
+        recordingReview.getByText("There is no recording available to review."),
+      ).toBeVisible();
+      await expect(recordingReview.getByText(expectedTranscript)).toHaveCount(
+        0,
+      );
+      await expect(reopened.getByLabel("Private follow-up draft")).toHaveValue(
+        followUpText,
+      );
+      await expect(reopened.getByText("Review status: Reviewed")).toBeVisible();
+
+      await reviewPage
+        .getByRole("button", { name: "Review & follow-up", exact: true })
+        .click();
+      await expect(
+        reviewPage.getByText("There is no recording available to review."),
+      ).toBeVisible();
+      await expect(
+        reviewPage.getByLabel("Private follow-up draft"),
+      ).toHaveValue(localFollowUp);
+      const savedAfterDeletion = await reopened.request.get(workspaceUrl);
+      expect(savedAfterDeletion.ok()).toBeTruthy();
+      expect(await savedAfterDeletion.json()).toMatchObject({
+        followUpDraft: followUpText,
+        followUpReviewed: true,
+      });
+    }
     if (scenario.interactionType === "online_meeting") {
       await expect(
         reopened.getByText(

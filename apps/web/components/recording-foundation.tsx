@@ -638,6 +638,24 @@ export function RecordingFoundation({
   }, [interactionType, load, recoveryRecordingId]);
 
   useEffect(() => {
+    if (!reviewOnly) return;
+    const recheckRecording = () => {
+      if (
+        document.visibilityState === "visible" &&
+        loadAbortControllerRef.current === null
+      ) {
+        void load();
+      }
+    };
+    window.addEventListener("focus", recheckRecording);
+    document.addEventListener("visibilitychange", recheckRecording);
+    return () => {
+      window.removeEventListener("focus", recheckRecording);
+      document.removeEventListener("visibilitychange", recheckRecording);
+    };
+  }, [load, reviewOnly]);
+
+  useEffect(() => {
     const controller = new AbortController();
     void apiRequest<{ featureFlags: Record<string, boolean> }>(
       "/api/v1/beta/capabilities",
@@ -1665,6 +1683,8 @@ export function RecordingFoundation({
   const canRecord = ["planned", "in_progress"].includes(lifecycleStatus);
   const browserCaptureApplies = interactionType !== "phone_call";
   const currentLiveNotes = liveNotes ?? draftLiveNotes;
+  const visibleTranscription =
+    reviewOnly && historyLoading ? null : transcription;
   const progressiveTranscriptText = progressiveTranscriptEvents
     .map((event) => event.text.trim())
     .filter(Boolean)
@@ -1720,7 +1740,7 @@ export function RecordingFoundation({
 
       {reviewOnly ? (
         <>
-          {!transcription && !error ? (
+          {!visibleTranscription && !error ? (
             <p role="status" className="mt-3 text-sm text-slate-600">
               {historyLoading || state === "checking"
                 ? "Loading the recording and transcript…"
@@ -2068,16 +2088,16 @@ export function RecordingFoundation({
           </div>
         </div>
       ) : null}
-      {transcription ? (
+      {visibleTranscription ? (
         <div className="mt-5 rounded-xl border border-brand-secondary/25 bg-brand-secondary/10 p-4">
           <p role="status" className="font-semibold text-brand-primary">
-            {transcription.safeMessage}
+            {visibleTranscription.safeMessage}
           </p>
           {showTranscript &&
-          (!reviewOnly || transcription.status === "completed") &&
-          transcription.text ? (
+          (!reviewOnly || visibleTranscription.status === "completed") &&
+          visibleTranscription.text ? (
             <div className="mt-3 max-h-64 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-slate-800">
-              {transcription.text}
+              {visibleTranscription.text}
             </div>
           ) : null}
         </div>

@@ -96,6 +96,11 @@ or choosing a generated draft, with workspace writes handled one at a time in
 that browser. Edits made while a draft is applied are available to save once the
 action finishes.
 
+Returning to the browser tab or the Review & follow-up section checks the
+recording again before showing its transcript. A recording deleted in another
+session is no longer shown when review resumes. The private editor keeps its
+saved draft and any edits still open in that tab.
+
 Unsaved private edits prompt for confirmation before following an ordinary
 same-tab workspace link. Links from an account's conversation history open a
 new document so Browser Back also reaches the browser's unsaved-edit warning.
@@ -307,7 +312,10 @@ The account-first recording acceptance holds that check, creates the first
 linked meeting and interrupts recording finalisation after audio is saved.
 It reopens the live workspace from the account, finalises the same recording
 with the microphone off and opens the transcript and private follow-up from
-the account history in another browser context.
+the account history in another browser context. The reopened recording reports
+the original consent acknowledgement. The first session then deletes the
+recording. Returning to either review hides the deleted transcript and preserves
+the saved draft, its review status and unsaved private edits in the first tab.
 
 CI provisions isolated PostgreSQL and private storage, applies migrations and
 starts the API and worker with a fixture role subject to row-level security and

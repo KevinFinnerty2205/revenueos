@@ -22,6 +22,7 @@ interface InteractionDetailProps {
   interactionId: string;
   initialInteraction?: Interaction;
   reviewOnly?: boolean;
+  recordingReviewVisit?: number;
   onOpenCapture?: () => void;
 }
 
@@ -33,6 +34,7 @@ function InteractionDetailSession({
   interactionId,
   initialInteraction,
   reviewOnly = false,
+  recordingReviewVisit,
   onOpenCapture,
 }: InteractionDetailProps) {
   const seededInteraction =
@@ -206,6 +208,7 @@ function InteractionDetailSession({
   const browserRecording = (
     <BetaFeatureGate feature="recordingCapture">
       <RecordingFoundation
+        key={recordingReviewVisit}
         interactionId={interaction.id}
         interactionType={interaction.interactionType}
         lifecycleStatus={interaction.lifecycleStatus}
