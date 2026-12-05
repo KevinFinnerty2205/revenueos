@@ -557,7 +557,10 @@ def test_automatic_draft_job_origin_backfill_and_immutability(
     ):
         command.downgrade(configuration, "0077_spin_methodology")
     with connect(database_path) as connection:
-        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == MIGRATION_HEAD_ROW
+        # SQLite has already applied the reversible recording claim downgrade.
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "0078_private_note_draft_sources",
+        )
         connection.execute(
             "UPDATE conversation_draft_generations "
             "SET source_live_notes = NULL, source_live_notes_fingerprint = NULL, "

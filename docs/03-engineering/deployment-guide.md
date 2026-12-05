@@ -101,7 +101,7 @@ are verified. No Event provider credential is required or supported.
 2. Back up and verify recovery expectations for PostgreSQL.
 3. Apply Alembic with the guarded migration role.
 4. In the same PRE_DEPLOY job, require the migration-side runtime-authority audit to
-   pass for all four worker-discovery functions; then confirm migration drift checks
+   pass for all five worker-discovery functions, then confirm migration drift checks
    are clean.
 5. Start/update the API and verify `/health/live` and `/health/ready`.
 6. Start/update the worker and verify content-free worker/provider telemetry.

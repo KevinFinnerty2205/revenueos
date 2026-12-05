@@ -35,6 +35,7 @@ from revenueos.operations import (
 
 WORKER_DISCOVERY_FUNCTION_SIGNATURES = tuple(signature for _, signature in WORKER_DISCOVERY_FUNCTIONS)
 KNOWLEDGE_DISCOVERY_FUNCTION_SIGNATURE = WORKER_DISCOVERY_FUNCTION_SIGNATURES[1]
+RECORDING_DISCOVERY_FUNCTION_SIGNATURE = "public.revenueos_recording_worker_eligible_organisations(integer)"
 _WORKER_FUNCTION_MUTATION_LOCK_KEY = 7_310_628_475_091_147
 
 
@@ -279,6 +280,10 @@ def test_postgresql_preflight_checks_every_worker_discovery_function() -> None:
     database_url = os.getenv("DATABASE_URL", "")
     if not database_url.startswith(("postgresql", "postgres")):
         pytest.skip("A PostgreSQL DATABASE_URL is required for worker preflight tests.")
+    assert (
+        "recording_transcription_worker",
+        RECORDING_DISCOVERY_FUNCTION_SIGNATURE,
+    ) in WORKER_DISCOVERY_FUNCTIONS
 
     runtime_role = f"worker_preflight_runtime_{uuid.uuid4().hex}"
 
@@ -312,7 +317,7 @@ def test_postgresql_preflight_checks_every_worker_discovery_function() -> None:
 
                 async with admin_engine.begin() as connection:
                     await connection.exec_driver_sql(
-                        f'REVOKE EXECUTE ON FUNCTION {KNOWLEDGE_DISCOVERY_FUNCTION_SIGNATURE} FROM "{runtime_role}"'
+                        f'REVOKE EXECUTE ON FUNCTION {RECORDING_DISCOVERY_FUNCTION_SIGNATURE} FROM "{runtime_role}"'
                     )
                 blocked_checks = await inspect_runtime_database(runtime_engine)
                 assert (

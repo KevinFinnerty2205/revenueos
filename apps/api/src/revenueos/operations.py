@@ -81,6 +81,10 @@ WORKER_DISCOVERY_FUNCTIONS = (
         "briefing_delivery_worker",
         "public.revenueos_briefing_worker_eligible_owners(timestamptz,integer)",
     ),
+    (
+        "recording_transcription_worker",
+        "public.revenueos_recording_worker_eligible_organisations(integer)",
+    ),
 )
 _WORKER_DISCOVERY_VALUES_SQL = ",\n".join(
     f"('{function_name}', '{signature}')" for function_name, signature in WORKER_DISCOVERY_FUNCTIONS

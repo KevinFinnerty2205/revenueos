@@ -27,7 +27,7 @@ def _replace_discovery(*, include_expired_claims: bool) -> None:
                   AND (recording.transcription_claim_expires_at IS NULL
                        OR recording.transcription_claim_expires_at <= CURRENT_TIMESTAMP))
         """
-    # Replacing in place preserves the existing owner and EXECUTE grants.
+    # Preserve the owner and named grants while removing the legacy public grant.
     op.execute(
         f"""
         CREATE OR REPLACE FUNCTION public.revenueos_recording_worker_eligible_organisations(result_limit integer)
@@ -45,6 +45,7 @@ def _replace_discovery(*, include_expired_claims: bool) -> None:
         $$
         """
     )
+    op.execute("REVOKE ALL ON FUNCTION public.revenueos_recording_worker_eligible_organisations(integer) FROM PUBLIC")
 
 
 def upgrade() -> None:
