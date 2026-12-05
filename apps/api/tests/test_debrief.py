@@ -4,6 +4,7 @@ import asyncio
 import base64
 from uuid import UUID
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
@@ -20,9 +21,12 @@ from revenueos.ai_prompt_registry import (
     AI_DEBRIEF_QUESTION_PROMPT_KEY,
     create_default_prompt_registry,
 )
+from revenueos.ai_provider_contracts import ProviderRequest, ProviderResponse
+from revenueos.ai_provider_errors import ProviderUnavailableError
 from revenueos.auth import get_current_user
 from revenueos.config import Settings
 from revenueos.debrief_ai import StructuredDebriefReasoning
+from revenueos.debrief_contracts import AI_DEBRIEF_EVIDENCE_REQUEST_TYPE, AI_DEBRIEF_QUESTION_REQUEST_TYPE
 from revenueos.debrief_reasoning import DeterministicDebriefReasoning
 from revenueos.main import create_app
 from revenueos.models import (
@@ -137,6 +141,59 @@ def _start(
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+@pytest.mark.parametrize(
+    ("provider_job_type", "provider_fails"),
+    [
+        (AI_DEBRIEF_QUESTION_REQUEST_TYPE, False),
+        (AI_DEBRIEF_EVIDENCE_REQUEST_TYPE, False),
+        (AI_DEBRIEF_EVIDENCE_REQUEST_TYPE, True),
+    ],
+    ids=["next-question", "candidate-review", "provider-failure"],
+)
+def test_debrief_provider_cannot_overwrite_concurrent_cancellation(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    provider_job_type: str,
+    provider_fails: bool,
+) -> None:
+    interaction_id, _ = _completed_interaction(client)
+    debrief = _start(client, interaction_id)
+    path = f"/api/v1/interactions/{interaction_id}/debrief/{debrief['id']}"
+    answer = {"answerText": "The budget is approved.", "idempotencyKey": "answer"}
+    requesting_review = provider_job_type == AI_DEBRIEF_EVIDENCE_REQUEST_TYPE
+    if requesting_review:
+        answered = client.post(f"{path}/response", json=answer)
+        assert answered.status_code == 200, answered.text
+
+    execute = DeterministicMockAIProvider.execute
+
+    async def cancel_before_provider_returns(
+        provider: DeterministicMockAIProvider, request: ProviderRequest
+    ) -> ProviderResponse:
+        assert request.job_type == provider_job_type
+        cancelled = await asyncio.to_thread(client.post, f"{path}/cancel", json={"idempotencyKey": "cancel"})
+        assert cancelled.status_code == 200, cancelled.text
+        assert cancelled.json()["lifecycleStatus"] == "cancelled"
+        if provider_fails:
+            raise ProviderUnavailableError
+        return await execute(provider, request)
+
+    monkeypatch.setattr(DeterministicMockAIProvider, "execute", cancel_before_provider_returns)
+    if requesting_review:
+        response = client.post(f"{path}/finish", json={"idempotencyKey": "finish", "finishEarly": True})
+    else:
+        response = client.post(f"{path}/response", json=answer)
+    assert response.status_code == (503 if provider_fails else 200), response.text
+    if not provider_fails:
+        assert response.json()["lifecycleStatus"] == "cancelled"
+
+    stored = client.get(path)
+    assert stored.status_code == 200, stored.text
+    assert stored.json()["lifecycleStatus"] == "cancelled"
+    assert stored.json()["currentQuestion"] is None
+    assert stored.json()["candidates"] == []
 
 
 def test_ai_debrief_is_bounded_idempotent_reviewed_and_source_aware(client: TestClient) -> None:

@@ -37,7 +37,8 @@ class RecordingRepository:
             Interaction.deleted_at.is_(None),
         )
         if for_update:
-            statement = statement.with_for_update().execution_options(populate_existing=True)
+            # Serialise lifecycle changes while allowing child rows to reference the interaction.
+            statement = statement.with_for_update(key_share=True).execution_options(populate_existing=True)
         return cast(
             Interaction | None,
             await self.session.scalar(statement),

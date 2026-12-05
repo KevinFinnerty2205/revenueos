@@ -310,7 +310,8 @@ Debrief uses the current final transcript only while the recording remains
 eligible and has verified consent. Requesting recording deletion removes it
 from Debrief's evidence as soon as the recording enters deletion, even when
 storage cleanup needs a retry. Debrief rechecks the recording after extraction
-before corroborating any items.
+before corroborating any items. A cancelled Debrief stays cancelled when a
+pending provider request returns.
 
 Uvicorn access logs are disabled in local, CI and production start commands because
 their default format includes query strings. The existing structured HTTP log retains

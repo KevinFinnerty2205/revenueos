@@ -277,7 +277,7 @@ class DebriefService:
                 409,
             )
         interaction = await self._require_completed_interaction(interaction_id)
-        context, recording_version_id = await self.repository.normalised_start_context(
+        context, recording_version_id = await self.repository.normalised_reasoning_context(
             self.tenant.organisation_id,
             self.tenant.user_id,
             interaction,
@@ -589,7 +589,7 @@ class DebriefService:
             interaction_id,
         )
         interaction = await self._require_completed_interaction(interaction_id)
-        context, recording_version_id = await self.repository.normalised_start_context(
+        context, recording_version_id = await self.repository.normalised_reasoning_context(
             self.tenant.organisation_id,
             self.tenant.user_id,
             interaction,

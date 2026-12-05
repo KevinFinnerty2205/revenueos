@@ -112,7 +112,7 @@ class DebriefRepository:
             )
         )
         if for_update:
-            statement = statement.with_for_update(of=DebriefSession)
+            statement = statement.with_for_update(of=DebriefSession).execution_options(populate_existing=True)
         row = (await self.session.execute(statement)).one_or_none()
         return DebriefSessionRecord(row[0], row[1]) if row is not None else None
 
@@ -280,6 +280,15 @@ class DebriefRepository:
         return tuple(dict.fromkeys(questions[:8]))
 
     async def normalised_start_context(
+        self,
+        organisation_id: UUID,
+        user_id: UUID,
+        interaction: Interaction,
+    ) -> dict[str, object]:
+        context, _ = await self.normalised_reasoning_context(organisation_id, user_id, interaction)
+        return context
+
+    async def normalised_reasoning_context(
         self,
         organisation_id: UUID,
         user_id: UUID,
